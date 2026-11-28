@@ -1183,8 +1183,12 @@
     }
   }
 
+  // Per-scope cache so a tab switch paints at once; the network refresh follows.
+  const itemsByScope = {};
+  let loadSeq = 0;
+
   async function loadItems() {
-    await flushOfflineQueue();
+    const seq = ++loadSeq;
     const scope =
       state.tab === 'incoming'
         ? 'incoming'
@@ -1193,9 +1197,14 @@
           : state.tab === 'overview'
             ? 'all-admin'
             : 'outgoing';
+    state.items = itemsByScope[scope] || []; // never show another tab's list while loading
+    render();
+    await flushOfflineQueue();
     const res = await staffApi('list', { scope });
+    if (seq !== loadSeq) return; // a newer tab click owns the screen
     if (res.ok && res.body) {
       state.items = res.body.items || state.items;
+      itemsByScope[scope] = state.items;
       if (res.body.units?.length) state.units = res.body.units;
       if (res.body.drivers?.length) state.drivers = res.body.drivers;
       if (res.body.people) state.people = res.body.people;
@@ -1204,6 +1213,7 @@
     }
     if (state.tab === 'overview') {
       const ov = await staffApi('overview');
+      if (seq !== loadSeq) return;
       if (ov.ok) state.overviewData = ov.body;
     }
     render();
