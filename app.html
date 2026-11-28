@@ -1,0 +1,1281 @@
+<!doctype html>
+<html lang="th">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ระบบติดตามขนส่ง (Transfer Tracking)</title>
+  <link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div class="app-shell">
+  <header class="wb-top">
+    <div class="wb-top-row">
+      <div>
+        <span class="wb-code-stamp">TRANSFER TRACKING · WAYBILL</span>
+        <h1 class="wb-title" id="hdrTitle">ใบกำกับติดตามขนส่ง</h1>
+      </div>
+      <div class="wb-unit-box">
+        <span class="wb-unit-code" id="hdrUnit">PM076</span>
+        <span class="wb-unit-sub" id="hdrUser">พนักงานสาขา</span>
+      </div>
+    </div>
+  </header>
+
+  <nav class="wb-tabs" id="mainTabs" role="tablist" aria-label="เมนูหลัก">
+    <button type="button" class="wb-tab" role="tab" data-tab="waiting" aria-selected="true">
+      <span>รอรถ</span>
+      <span class="wb-tab-count" id="cntWaiting">[0]</span>
+    </button>
+    <button type="button" class="wb-tab" role="tab" data-tab="incoming" aria-selected="false">
+      <span>รับของ</span>
+      <span class="wb-tab-count" id="cntIncoming">[0]</span>
+    </button>
+    <button type="button" class="wb-tab" role="tab" data-tab="docs" aria-selected="false">
+      <span>ส่งซอง</span>
+      <span class="wb-tab-count">QR</span>
+    </button>
+    <button type="button" class="wb-tab" role="tab" data-tab="upload" aria-selected="false">
+      <span>ใบสรุป</span>
+      <span class="wb-tab-count">PDF</span>
+    </button>
+    <button type="button" class="wb-tab" role="tab" data-tab="sorting" id="tabSorting" aria-selected="false">
+      <span>คัดแยก</span>
+      <span class="wb-tab-count" id="cntSorting">[0]</span>
+    </button>
+    <button type="button" class="wb-tab" role="tab" data-tab="overview" id="tabOverview" aria-selected="false">
+      <span>ภาพรวม</span>
+      <span class="wb-tab-count">ADM</span>
+    </button>
+    <button type="button" class="wb-tab" role="tab" data-tab="settings" id="tabSettings" aria-selected="false">
+      <span>ตั้งค่า</span>
+      <span class="wb-tab-count">CFG</span>
+    </button>
+  </nav>
+
+  <div id="noticeBar" class="notice-bar" role="status" aria-live="polite" hidden></div>
+
+  <div class="scan-bar" id="globalScanBar">
+    <button type="button" class="btn ink" id="btnOpenCamera" aria-label="เปิดกล้องสแกนบาร์โค้ดหรือ QR">
+      <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2M7 8v8M12 8v8M17 8v8"/></svg>
+      <span>สแกนป้าย</span>
+    </button>
+    <input type="text" class="scan-input" id="manualCodeInput" aria-label="พิมพ์หรือยิงเลขใบโอนหรือรหัส QR" placeholder="เลขใบโอน / รหัสซอง D...">
+    <button type="button" class="btn" id="btnManualGo">ค้นหา</button>
+  </div>
+
+  <main id="mainContent" style="flex:1; display:flex; flex-direction:column;"></main>
+</div>
+
+<!-- Camera Scanner Modal -->
+<div class="modal-scrim" id="camModal" hidden>
+  <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="camTitle">
+    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+      <h2 id="camTitle" style="font-size:18px;">สแกนบาร์โค้ดใบปะหน้า / QR ซอง</h2>
+      <button type="button" class="btn" id="btnCloseCamera">ปิดกล้อง</button>
+    </div>
+    <video id="camVideo" class="cam-video" playsinline muted></video>
+    <p style="font-size:13px; color:var(--c-ink-2); margin-top:8px;">เล็งให้บาร์โค้ด Code 128 หรือ QR อยู่กลางกรอบ หรือพิมพ์รหัสในช่องด้านบน</p>
+  </div>
+</div>
+
+<script type="module">
+  import {
+    exchangeStaffLink,
+    getSavedStaffSession,
+    saveStaffSession,
+    staffApi,
+  } from './lib/api.js';
+  import { enqueue, flush, listQueued } from './lib/queue.js';
+  import { startScan } from './lib/scan.js';
+  import { parseSummary } from './lib/parse-summary.js';
+  import { extractPdfItems } from './vendor/pdf.js';
+
+  const state = {
+    tab: 'waiting',
+    staff: { u: 'somchai', n: 'สมชาย', unit: 'PM076', un: 'สาขา PM076', role: 'ADMIN' },
+    roles: ['ADMIN', 'SORTER'],
+    actingUnits: ['PM076'],
+    items: [],
+    units: [
+      { code: 'IC008', name: 'สาขา IC008', kind: 'branch', pilot: true },
+      { code: 'PM076', name: 'สาขา PM076', kind: 'branch', pilot: true },
+      { code: 'PM059', name: 'สาขา PM059', kind: 'branch', pilot: true },
+      { code: 'BO-TO', name: 'แผนกรับ-ส่งซองเอกสารสาขา', kind: 'dept', pilot: true, env_prefix: 'BT', env_color: '#1E4E8C' },
+      { code: 'ST-BY', name: 'แผนกรับคืนสินค้า (คลังบางใหญ่)', kind: 'return', pilot: true },
+      { code: 'RETURN', name: 'รับคืนสินค้า (RETURN)', kind: 'return', pilot: false },
+      { code: 'END USER', name: 'คลังย่อย (END USER)', kind: 'subwarehouse', pilot: false },
+    ],
+    drivers: [
+      { id: 1, name: 'เท่ง+' },
+      { id: 2, name: 'น้อย' },
+      { id: 3, name: 'ศักดิ์+' },
+      { id: 4, name: 'อั้น+' },
+    ],
+    people: [],
+    containers: [],
+    selectedWaitingIds: new Set(),
+    selectedDriverId: 1,
+    driverListboxOpen: false,
+    destUnitCode: 'BO-TO',
+    destListboxOpen: false,
+    pinValue: '',
+    pdfPreview: null,
+    lastSortedBanner: null,
+    overviewData: null,
+    fallbackCode: '',
+  };
+
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) =>
+    String(s ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+
+  function showNotice(text, tone = 'warn') {
+    const bar = $('noticeBar');
+    if (!text) {
+      bar.hidden = true;
+      bar.textContent = '';
+      return;
+    }
+    bar.className = `notice-bar ${tone}`;
+    bar.textContent = text;
+    bar.hidden = false;
+  }
+
+  async function flushOfflineQueue() {
+    const pending = listQueued();
+    if (!pending.length) return;
+    const results = await flush(async (entry) => {
+      return await staffApi(entry.action, entry.payload);
+    });
+    for (const r of results) {
+      if (!r.ok && r.body?.error) {
+        showNotice(`ส่งรายการค้างไม่สำเร็จ: ${r.body.error}`, 'bad');
+      }
+    }
+  }
+
+  async function dispatchMutation(action, payload) {
+    const opId = enqueue(action, payload);
+    const results = await flush(async (entry) => {
+      return await staffApi(entry.action, entry.payload);
+    });
+    const mine = results.find((r) => r.op_id === opId);
+    if (!mine) {
+      showNotice('บันทึกในคิวออฟไลน์แล้ว ระบบจะส่งอัตโนมัติเมื่อสัญญาณกลับมา', 'warn');
+      return { queued: true };
+    }
+    if (!mine.ok) {
+      showNotice(mine.body?.error || 'ทำรายการไม่สำเร็จ', 'bad');
+      return { ok: false, body: mine.body };
+    }
+    return { ok: true, body: mine.body };
+  }
+
+  function renderRouteTrack(item) {
+    const isInterBranch =
+      item.kind === 'TO' && item.to_unit !== 'RETURN' && item.to_unit !== 'END USER';
+    const isDoc = item.kind === 'DOC' || item.kind === 'ENV' || item.kind === 'BOX';
+    const midLabel = isDoc ? 'คัดแยก' : isInterBranch ? 'คลัง' : null;
+    const st = item.status;
+
+    const atOrigin = st === 'WAITING';
+    const atMid = st === 'ON_TRUCK' || st === 'AT_HUB' || st === 'AT_SORTING';
+    const atDest =
+      st === 'DRIVER_DELIVERED' || st === 'RECEIVED' || st === 'SHORT' || st === 'SORTED';
+
+    return `
+      <div class="route-track" aria-label="เส้นทาง ${esc(item.from_unit)} ไป ${esc(item.to_unit)}">
+        <span class="rt-node ${atOrigin ? 'active' : ''}">${esc(item.from_unit)}</span>
+        <span class="rt-line ${!atOrigin ? 'done' : ''}"></span>
+        ${
+          midLabel
+            ? `<span class="rt-node ${atMid ? 'active' : ''}">${
+                st === 'ON_TRUCK' && item.holder_driver_name
+                  ? `บนรถ (${esc(item.holder_driver_name)})`
+                  : midLabel
+              }</span>
+               <span class="rt-line ${atDest ? 'done' : ''}"></span>`
+            : ''
+        }
+        <span class="rt-node ${atDest ? 'active' : 'dest'}">${esc(item.to_unit)}</span>
+      </div>
+    `;
+  }
+
+  function renderListbox(id, options, selectedVal, isOpen) {
+    const current = options.find((o) => String(o.value) === String(selectedVal)) || options[0] || {
+      value: '',
+      label: '-',
+    };
+    return `
+      <div class="listbox-wrap" data-listbox="${id}">
+        <button type="button" class="listbox-btn" data-listbox-toggle="${id}" aria-haspopup="listbox" aria-expanded="${
+          isOpen ? 'true' : 'false'
+        }">
+          <span>${esc(current.label)}</span>
+          <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+        </button>
+        ${
+          isOpen
+            ? `<ul class="listbox-menu" role="listbox" aria-label="ตัวเลือก">
+                ${options
+                  .map(
+                    (o) => `
+                  <li class="listbox-option" role="option" tabindex="0" data-listbox-pick="${id}" data-val="${esc(
+                      o.value,
+                    )}" aria-selected="${String(o.value) === String(selectedVal) ? 'true' : 'false'}">
+                    <span>${esc(o.label)}</span>
+                  </li>`,
+                  )
+                  .join('')}
+              </ul>`
+            : ''
+        }
+      </div>
+    `;
+  }
+
+  function renderWaitingTab() {
+    const waitingItems = state.items.filter((it) => it.status === 'WAITING');
+    const selectedList = waitingItems.filter((it) => state.selectedWaitingIds.has(it.id));
+    const totalBoxes = selectedList.reduce((sum, it) => sum + (Number(it.box_qty) || 0), 0);
+    const driverOpts = state.drivers.map((d) => ({ value: d.id, label: d.name }));
+
+    return `
+      <div class="sec-bar">
+        <h2>รายการรอขึ้นรถ</h2>
+        <span class="sec-meta">เลือกแล้ว ${selectedList.length} / ${waitingItems.length} ใบ (${totalBoxes} ลัง)</span>
+      </div>
+
+      ${
+        state.fallbackCode
+          ? `<section class="panel" aria-label="สร้างรายการสำรอง">
+              <h3 style="font-size:16px; margin-bottom:8px;">สร้างใบโอนสำรอง: <span style="font-family:var(--font-mono)">${esc(
+                state.fallbackCode,
+              )}</span></h3>
+              <div class="form-row">
+                <label class="field-label" for="fbDestInput">รหัสสาขาปลายทาง (เช่น PM059, RETURN)</label>
+                <input type="text" id="fbDestInput" class="text-input" value="PM059">
+              </div>
+              <div class="form-row">
+                <label class="field-label" for="fbQtyInput">จำนวนลัง</label>
+                <input type="number" id="fbQtyInput" class="text-input" value="1" min="0">
+              </div>
+              <div style="display:flex; gap:8px;">
+                <button type="button" class="btn primary" id="btnConfirmFallback">บันทึกรายการรอรถ</button>
+                <button type="button" class="btn" id="btnCancelFallback">ปิด</button>
+              </div>
+            </section>`
+          : ''
+      }
+
+      <div class="ticket-list">
+        ${
+          waitingItems.length === 0
+            ? `<div class="panel" style="text-align:center; padding:32px 16px;">
+                <p style="font-weight:700; font-size:17px;">ไม่มีรายการรอรถในขณะนี้</p>
+                <p style="font-size:14px; color:var(--c-ink-2); margin-top:4px;">อัปโหลด PDF ใบสรุปรอบรถ หรือสแกนป้ายใบโอนเพื่อเริ่มส่งของ</p>
+              </div>`
+            : waitingItems
+                .map((it) => {
+                  const isSel = state.selectedWaitingIds.has(it.id);
+                  const isEnv = it.kind !== 'TO';
+                  return `
+                  <article class="ticket ${isSel ? 'selected' : ''}" data-ticket-id="${it.id}">
+                    <div class="ticket-main">
+                      <div class="ticket-check" role="checkbox" tabindex="0" aria-checked="${
+                        isSel ? 'true' : 'false'
+                      }" data-toggle-wait="${it.id}" aria-label="เลือก ${esc(it.code)}">
+                        <div class="chk-box">
+                          ${
+                            isSel
+                              ? '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 13l4 4L19 7"/></svg>'
+                              : ''
+                          }
+                        </div>
+                      </div>
+                      <div class="ticket-body">
+                        <div class="ticket-top">
+                          <span class="to-no">${esc(it.code)}</span>
+                          <span class="qty-stamp ${isEnv ? 'env' : ''}">${
+                            isEnv
+                              ? it.kind === 'BOX'
+                                ? 'กล่องรวม'
+                                : it.kind === 'ENV'
+                                  ? 'ซองเวียน'
+                                  : 'ซองเอกสาร'
+                              : `${Number(it.box_qty)} ลัง`
+                          }</span>
+                        </div>
+                        ${renderRouteTrack(it)}
+                        <div class="ticket-foot">
+                          <span>${
+                            it.delivery_line
+                              ? `สายส่งตามใบสรุป: ${esc(it.delivery_line)}`
+                              : isEnv
+                                ? `รอบส่ง #${it.trip_no || 1}`
+                                : 'ไม่ระบุสายส่ง'
+                          }</span>
+                          <span>${esc(it.remark || it.description || '')}</span>
+                          <button type="button" class="btn danger" style="min-height:32px; padding:0 8px; font-size:12px;" data-cancel-item="${
+                            it.id
+                          }">ยกเลิกใบ</button>
+                        </div>
+                      </div>
+                    </div>
+                  </article>`;
+                })
+                .join('')
+        }
+      </div>
+
+      <footer class="handover-dock">
+        <div class="dock-grid">
+          <div>
+            <span class="field-label">คนขับที่มารับของ</span>
+            ${renderListbox('driver', driverOpts, state.selectedDriverId, state.driverListboxOpen)}
+          </div>
+          <div>
+            <label class="field-label" for="shipPinInput">รหัสขนส่ง 4 หลัก</label>
+            <input type="password" inputmode="numeric" maxlength="4" id="shipPinInput" class="pin-input" value="${esc(
+              state.pinValue,
+            )}" placeholder="••••" autocomplete="off">
+          </div>
+        </div>
+        <button type="button" class="btn primary" id="btnShipSelected" style="width:100%;">
+          <span>ยืนยันส่งขึ้นรถ ${selectedList.length} ใบ (${totalBoxes} ลัง)</span>
+        </button>
+      </footer>
+    `;
+  }
+
+  function renderIncomingTab() {
+    const incoming = state.items.filter(
+      (it) =>
+        it.status === 'ON_TRUCK' ||
+        it.status === 'AT_HUB' ||
+        it.status === 'DRIVER_DELIVERED' ||
+        it.status === 'SHORT' ||
+        it.status === 'AT_SORTING',
+    );
+    return `
+      <div class="sec-bar">
+        <h2>กำลังมา / ถึงแล้ว รอยืนยัน</h2>
+        <span class="sec-meta">${incoming.length} รายการ</span>
+      </div>
+      <div class="ticket-list">
+        ${
+          incoming.length === 0
+            ? `<div class="panel" style="text-align:center; padding:32px 16px;">
+                <p style="font-weight:700;">ไม่มีรายการค้างรับปลายทาง</p>
+              </div>`
+            : incoming
+                .map((it) => {
+                  const isDelivered = it.status === 'DRIVER_DELIVERED';
+                  const isShort = it.status === 'SHORT';
+                  const rem = Math.max(0, Number(it.box_qty) - Number(it.received_qty || 0));
+                  return `
+                  <article class="ticket ${isDelivered || isShort ? 'selected' : ''}">
+                    <div class="ticket-main">
+                      <div class="ticket-body">
+                        <div class="ticket-top">
+                          <span class="to-no">${esc(it.code)}</span>
+                          <span class="qty-stamp ${isShort ? 'short' : isDelivered ? 'ok' : ''}">
+                            ${
+                              isShort
+                                ? `รับแล้ว ${it.received_qty}/${it.box_qty} (ขาด ${rem})`
+                                : isDelivered
+                                  ? `ขนส่งวางส่งแล้ว · ${it.box_qty} ลัง`
+                                  : `${it.box_qty} ลัง`
+                            }
+                          </span>
+                        </div>
+                        ${renderRouteTrack(it)}
+                        <div class="ticket-foot">
+                          <span>ต้นทาง: ${esc(it.from_unit)}</span>
+                          <span>${esc(it.remark || it.description || '')}</span>
+                        </div>
+                        <div class="ticket-actions">
+                          ${
+                            isDelivered
+                              ? `<button type="button" class="btn primary" style="flex:1;" data-confirm-full="${it.id}">ยืนยันรับครบ (${it.box_qty} ลัง)</button>
+                                 <button type="button" class="btn danger" data-confirm-short="${it.id}" data-max="${it.box_qty}">แจ้งของขาด</button>`
+                              : `<button type="button" class="btn primary" style="flex:1;" data-rcv-full="${it.id}" data-rem="${rem}">รับครบ (${rem} ลัง)</button>
+                                 ${
+                                   it.kind === 'TO' && rem > 1
+                                     ? `<button type="button" class="btn" data-rcv-short="${it.id}" data-rem="${rem}">รับบางส่วน / ขาด</button>`
+                                     : ''
+                                 }`
+                          }
+                        </div>
+                      </div>
+                    </div>
+                  </article>`;
+                })
+                .join('')
+        }
+      </div>
+    `;
+  }
+
+  function renderDocsTab() {
+    const unitOpts = state.units.map((u) => ({
+      value: u.code,
+      label: `${u.code} · ${u.name}`,
+    }));
+    const waitingDocs = state.items.filter(
+      (it) => (it.kind === 'DOC' || it.kind === 'ENV') && it.status === 'WAITING',
+    );
+    return `
+      <div class="sec-bar">
+        <h2>ส่งซองเอกสาร / ซองเวียน / กล่องรวม</h2>
+        <a href="print-qr.html" class="btn" style="min-height:36px;">พิมพ์สติกเกอร์ QR</a>
+      </div>
+      <section class="panel">
+        <div class="form-row">
+          <label class="field-label" for="docCodeInput">รหัสสติกเกอร์ D (เช่น D0001234) หรือซองเวียน (เช่น BT-PM076-03)</label>
+          <input type="text" id="docCodeInput" class="text-input" style="font-family:var(--font-mono); font-weight:700;" placeholder="D0001234 หรือ BT-PM076-03">
+        </div>
+        <div class="form-row">
+          <span class="field-label">หน่วยงานผู้รับปลายทาง (ซองเวียนจะล็อกปลายทางอัตโนมัติ)</span>
+          ${renderListbox('destUnit', unitOpts, state.destUnitCode, state.destListboxOpen)}
+        </div>
+        <div class="form-row">
+          <label class="field-label" for="docRecipientInput">ชื่อผู้รับ (ถ้ามี)</label>
+          <input type="text" id="docRecipientInput" class="text-input" placeholder="เช่น คุณสุดา แผนกบัญชี">
+        </div>
+        <div class="form-row">
+          <label class="field-label" for="docDescInput">คำอธิบายเอกสารสั้นๆ</label>
+          <input type="text" id="docDescInput" class="text-input" placeholder="เช่น เอกสารใบสำคัญจ่ายประจำสัปดาห์">
+        </div>
+        <div style="display:flex; gap:8px; flex-wrap:wrap;">
+          <button type="button" class="btn primary" id="btnCreateDoc" style="flex:1;">บันทึกซองเอกสารรอรถ</button>
+          <button type="button" class="btn ink" id="btnSendEnv">ส่งซองเวียน</button>
+        </div>
+      </section>
+
+      <section class="panel">
+        <h3 style="font-size:16px; margin-bottom:6px;">รวมซองเอกสารลงกล่องรวม (BOX)</h3>
+        <div class="form-row">
+          <label class="field-label" for="boxCodeInput">รหัสกล่องรวม (เช่น BOX-PM076-01)</label>
+          <input type="text" id="boxCodeInput" class="text-input" style="font-family:var(--font-mono); font-weight:700;" value="BOX-PM076-01">
+        </div>
+        <button type="button" class="btn" id="btnPackAllWaitingDocs" style="width:100%;">
+          บรรจุซองที่รอรถทั้งหมด (${waitingDocs.length} ซอง) เข้ากล่องรวม
+        </button>
+      </section>
+    `;
+  }
+
+  function renderUploadTab() {
+    const pv = state.pdfPreview;
+    return `
+      <div class="sec-bar">
+        <h2>อัปโหลด PDF ใบสรุปส่งของตามรอบรถ</h2>
+        <span class="sec-meta">จากรายงาน NAV</span>
+      </div>
+      <section class="panel">
+        <label class="field-label" for="pdfFileInput">เลือกไฟล์ PDF ใบสรุปรอบรถ (แทนการสั่งพิมพ์กระดาษ)</label>
+        <input type="file" id="pdfFileInput" accept="application/pdf" class="text-input" style="padding-top:8px;">
+        <p style="font-size:13px; color:var(--c-ink-2); margin-top:6px;">
+          ระบบจะอ่านเลขใบโอน จำนวนลัง และสายส่งจากพิกัดใน PDF ให้อัตโนมัติ (เฉพาะแถวที่ต้นทางตรงกับสาขาของคุณ)
+        </p>
+      </section>
+
+      ${
+        pv
+          ? `<div class="sec-bar">
+              <h2>พรีวิวใบโอนจาก PDF (${pv.rows.length} รายการ)</h2>
+              <span class="sec-meta">${esc(pv.header.date)} · ${esc(pv.header.user)}</span>
+            </div>
+            <div class="ticket-list">
+              ${pv.rows
+                .map(
+                  (r) => `
+                <article class="ticket selected">
+                  <div class="ticket-main">
+                    <div class="ticket-body">
+                      <div class="ticket-top">
+                        <span class="to-no">${esc(r.toNo)}</span>
+                        <span class="qty-stamp">${Number(r.boxQty)} ลัง</span>
+                      </div>
+                      <div class="route-track">
+                        <span class="rt-node active">${esc(r.from)}</span>
+                        <span class="rt-line done"></span>
+                        <span class="rt-node dest">${esc(r.to)}</span>
+                      </div>
+                      <div class="ticket-foot">
+                        <span>สายส่ง: ${esc(r.deliveryLine || '-')}</span>
+                        <span>${esc(r.remark || '')}</span>
+                      </div>
+                    </div>
+                  </div>
+                </article>`,
+                )
+                .join('')}
+            </div>
+            <footer class="handover-dock">
+              <button type="button" class="btn primary" id="btnConfirmUpload" style="width:100%;">
+                ยืนยันนำเข้าใบโอน ${pv.rows.length} รายการเข้าสถานะรอรถ
+              </button>
+            </footer>`
+          : ''
+      }
+    `;
+  }
+
+  function renderSortingTab() {
+    const banner = state.lastSortedBanner;
+    const atSorting = state.items.filter(
+      (it) => it.kind !== 'TO' && (it.status === 'AT_SORTING' || it.status === 'SORTED'),
+    );
+    return `
+      <div class="sec-bar">
+        <h2>จุดคัดแยกซองเอกสารกลาง</h2>
+        <span class="sec-meta">สแกนกล่องรวม → สแกนซองลงตะกร้า</span>
+      </div>
+
+      ${
+        banner
+          ? `<section class="sort-banner" aria-live="assertive">
+              <span class="wb-code-stamp" style="background:${esc(banner.color || '#1E4E8C')}">วางลงตะกร้าแผนก</span>
+              <span class="sort-dept-code">${esc(banner.code)}</span>
+              <span class="sort-dept-name">${esc(banner.name)}</span>
+              <p style="font-family:var(--font-mono); font-size:14px; margin-top:6px;">ซอง: ${esc(
+                banner.itemCode,
+              )} · สถานะ: ถึงแผนกแล้ว</p>
+            </section>`
+          : `<section class="panel" style="text-align:center;">
+              <p style="font-weight:700;">ยิงสแกนกล่องรวม หรือสแกนซองเอกสารทีละซอง</p>
+              <p style="font-size:13px; color:var(--c-ink-2);">หน้าจอจะแสดงรหัสแผนกตัวโตเพื่อหย่อนลงตะกร้า</p>
+            </section>`
+      }
+
+      <div class="ticket-list">
+        ${atSorting
+          .map(
+            (it) => `
+          <article class="ticket ${it.status === 'AT_SORTING' ? 'selected' : ''}">
+            <div class="ticket-main">
+              <div class="ticket-body">
+                <div class="ticket-top">
+                  <span class="to-no">${esc(it.code)}</span>
+                  <span class="qty-stamp ${it.status === 'SORTED' ? 'ok' : 'short'}">
+                    ${it.status === 'SORTED' ? 'ถึงแผนกแล้ว' : 'รอสแกนแยกตะกร้า'}
+                  </span>
+                </div>
+                <div class="ticket-foot">
+                  <span>จาก: ${esc(it.from_unit)} → ผู้รับ: ${esc(it.to_unit)}</span>
+                  <button type="button" class="btn ink" style="min-height:36px;" data-sort-code="${esc(
+                    it.code,
+                  )}">สแกนคัดแยกซองนี้</button>
+                </div>
+              </div>
+            </div>
+          </article>`,
+          )
+          .join('')}
+      </div>
+    `;
+  }
+
+  function renderOverviewTab() {
+    const ov = state.overviewData || {
+      stuck_waiting: [],
+      short_items: [],
+      branch_unconfirmed: [],
+    };
+    return `
+      <div class="sec-bar">
+        <h2>ภาพรวมแอดมิน (รายการต้องติดตาม)</h2>
+        <button type="button" class="btn" id="btnReloadOverview" style="min-height:36px;">รีเฟรช</button>
+      </div>
+      <div class="ticket-list">
+        <section class="panel">
+          <h3 style="font-size:16px;">1. ใบโอนรับไม่ครบ (SHORT): ${ov.short_items.length} ใบ</h3>
+          ${
+            ov.short_items.length === 0
+              ? '<p style="font-size:13px; color:var(--c-ink-2);">ไม่มีรายการรับขาด</p>'
+              : ov.short_items
+                  .map(
+                    (it) =>
+                      `<p style="font-family:var(--font-mono); font-size:14px; margin-top:4px;">${esc(
+                        it.code,
+                      )} (${esc(it.from_unit)} → ${esc(it.to_unit)}) รับแล้ว ${it.received_qty}/${
+                        it.box_qty
+                      } ลัง</p>`,
+                  )
+                  .join('')
+          }
+        </section>
+
+        <section class="panel">
+          <h3 style="font-size:16px;">2. ขนส่งวางส่งที่สาขาเกิน 1 วันทำการ ยังไม่กดรับ: ${
+            ov.branch_unconfirmed.length
+          } ใบ</h3>
+          ${
+            ov.branch_unconfirmed.length === 0
+              ? '<p style="font-size:13px; color:var(--c-ink-2);">ไม่มีรายการค้างยืนยัน</p>'
+              : ov.branch_unconfirmed
+                  .map(
+                    (it) =>
+                      `<p style="font-family:var(--font-mono); font-size:14px; margin-top:4px;">${esc(
+                        it.code,
+                      )} ปลายทาง ${esc(it.to_unit)}</p>`,
+                  )
+                  .join('')
+          }
+        </section>
+
+        <section class="panel">
+          <h3 style="font-size:16px;">3. ใบค้าง "รอรถ" เกิน 3 วัน: ${ov.stuck_waiting.length} ใบ</h3>
+          ${
+            ov.stuck_waiting.length === 0
+              ? '<p style="font-size:13px; color:var(--c-ink-2);">ไม่มีรายการค้างรอรถเกิน 3 วัน</p>'
+              : ov.stuck_waiting
+                  .map(
+                    (it) =>
+                      `<p style="font-family:var(--font-mono); font-size:14px; margin-top:4px;">${esc(
+                        it.code,
+                      )} ต้นทาง ${esc(it.from_unit)}</p>`,
+                  )
+                  .join('')
+          }
+        </section>
+      </div>
+    `;
+  }
+
+  function renderSettingsTab() {
+    return `
+      <div class="sec-bar">
+        <h2>ตั้งค่าระบบ (แอดมิน)</h2>
+        <a href="print-qr.html" class="btn ink" style="min-height:36px;">หน้าพิมพ์ QR</a>
+      </div>
+
+      <section class="panel">
+        <h3 style="font-size:16px; margin-bottom:8px;">จัดการคนขับและรหัส PIN 4 หลัก</h3>
+        <div style="display:flex; gap:8px; margin-bottom:10px;">
+          <input type="text" id="newDriverName" class="text-input" placeholder="ชื่อคนขับ / สายรถ เช่น เอก+">
+          <button type="button" class="btn primary" id="btnAddDriver">ออกรหัส PIN</button>
+        </div>
+        ${state.drivers
+          .map(
+            (d) => `
+          <div style="display:flex; justify-content:space-between; align-items:center; padding:6px 0; border-top:1px solid var(--c-rule-soft);">
+            <span style="font-weight:700;">${esc(d.name)} (#${d.id})</span>
+            <div style="display:flex; gap:6px;">
+              <button type="button" class="btn" style="min-height:36px;" data-reset-pin="${d.id}">รีเซ็ต PIN</button>
+              <button type="button" class="btn" style="min-height:36px;" data-unlock-drv="${d.id}">ปลดล็อก</button>
+              <button type="button" class="btn danger" style="min-height:36px;" data-deact-drv="${d.id}">ระงับ</button>
+            </div>
+          </div>`,
+          )
+          .join('')}
+      </section>
+
+      <section class="panel">
+        <h3 style="font-size:16px; margin-bottom:8px;">หน่วยงานนำร่องและอักษรซองเวียน</h3>
+        <div class="form-row">
+          <label class="field-label" for="cfgUnitCode">รหัสหน่วยงาน (เช่น IC008, BO-TO)</label>
+          <input type="text" id="cfgUnitCode" class="text-input" placeholder="IC008">
+        </div>
+        <div class="form-row">
+          <label class="field-label" for="cfgUnitName">ชื่อหน่วยงาน</label>
+          <input type="text" id="cfgUnitName" class="text-input" placeholder="สาขา IC008">
+        </div>
+        <div class="form-row">
+          <label class="field-label" for="cfgEnvPrefix">อักษรซองเวียน 2-4 ตัว (ห้าม HA/SB/QB/SS หรือขึ้นต้น D)</label>
+          <input type="text" id="cfgEnvPrefix" class="text-input" placeholder="เช่น BT">
+        </div>
+        <div style="display:flex; gap:8px; flex-wrap:wrap;">
+          <button type="button" class="btn ink" id="btnSaveUnit">บันทึกหน่วยงานนำร่อง</button>
+          <button type="button" class="btn" id="btnSaveKindRule">ตั้งกฎยืนยันปลายทาง</button>
+          <button type="button" class="btn" id="btnSaveContainer">ลงทะเบียนซอง/กล่อง</button>
+        </div>
+      </section>
+
+      <section class="panel">
+        <h3 style="font-size:16px; margin-bottom:8px;">บทบาท (ADMIN / SORTER), วันหยุดรถ และยกเลิก QR</h3>
+        <div style="display:flex; gap:8px; margin-bottom:8px;">
+          <input type="text" id="cfgRoleUser" class="text-input" placeholder="username พนักงาน">
+          <button type="button" class="btn" id="btnGrantSorter">ตั้งเป็นคนคัดแยก</button>
+        </div>
+        <div style="display:flex; gap:8px; margin-bottom:8px;">
+          <input type="date" id="cfgHolidayDate" class="text-input">
+          <button type="button" class="btn" id="btnAddHoliday">เพิ่มวันหยุดรถ</button>
+        </div>
+        <div style="display:flex; gap:8px;">
+          <input type="text" id="cfgVoidQrCode" class="text-input" placeholder="รหัส D0001234 ที่แปะเสีย">
+          <button type="button" class="btn danger" id="btnVoidQr">ยกเลิกรหัส QR</button>
+        </div>
+      </section>
+    `;
+  }
+
+  export function render() {
+    $('hdrUnit').textContent = state.staff.unit || 'PM076';
+    $('hdrUser').textContent = `${state.staff.n} · ${state.staff.un || state.staff.unit}`;
+
+    const waitingCount = state.items.filter((it) => it.status === 'WAITING').length;
+    const incomingCount = state.items.filter((it) =>
+      ['ON_TRUCK', 'AT_HUB', 'DRIVER_DELIVERED', 'SHORT'].includes(it.status),
+    ).length;
+    const sortingCount = state.items.filter(
+      (it) => it.kind !== 'TO' && it.status === 'AT_SORTING',
+    ).length;
+
+    $('cntWaiting').textContent = `[${waitingCount}]`;
+    $('cntIncoming').textContent = `[${incomingCount}]`;
+    $('cntSorting').textContent = `[${sortingCount}]`;
+
+    for (const btn of document.querySelectorAll('#mainTabs .wb-tab')) {
+      btn.setAttribute('aria-selected', btn.dataset.tab === state.tab ? 'true' : 'false');
+    }
+
+    const main = $('mainContent');
+    if (state.tab === 'waiting') main.innerHTML = renderWaitingTab();
+    else if (state.tab === 'incoming') main.innerHTML = renderIncomingTab();
+    else if (state.tab === 'docs') main.innerHTML = renderDocsTab();
+    else if (state.tab === 'upload') main.innerHTML = renderUploadTab();
+    else if (state.tab === 'sorting') main.innerHTML = renderSortingTab();
+    else if (state.tab === 'overview') main.innerHTML = renderOverviewTab();
+    else if (state.tab === 'settings') main.innerHTML = renderSettingsTab();
+
+    bindEvents();
+  }
+
+  async function handleCodeScanned(rawCode) {
+    const code = String(rawCode || '').trim().toUpperCase();
+    if (!code) return;
+    $('manualCodeInput').value = code;
+
+    if (state.tab === 'sorting') {
+      const r = await dispatchMutation('sort', { code });
+      if (r.ok && r.body) {
+        if (r.body.mode === 'ENVELOPE' && r.body.dest_unit) {
+          state.lastSortedBanner = {
+            ...r.body.dest_unit,
+            itemCode: code,
+          };
+          showNotice(`คัดแยก ${code} → ตะกร้า ${r.body.dest_unit.code} เรียบร้อย`, 'ok');
+        } else if (r.body.mode === 'BOX') {
+          showNotice(`เปิดกล่องรวม ${code} เข้าจุดคัดแยกแล้ว`, 'ok');
+        }
+        await loadItems();
+      }
+      return;
+    }
+
+    // Check local items first
+    const local = state.items.find((it) => it.code === code);
+    if (local && local.status === 'WAITING') {
+      state.selectedWaitingIds.add(local.id);
+      state.tab = 'waiting';
+      showNotice(`ติ๊กเลือก ${code} รอส่งขึ้นรถแล้ว`, 'ok');
+      render();
+      return;
+    }
+
+    const res = await staffApi('scan', {
+      code,
+      intent: state.tab === 'incoming' ? 'receive' : 'ship',
+    });
+    if (!res.ok) {
+      showNotice(res.body?.error || 'ไม่พบรหัสนี้', 'bad');
+      return;
+    }
+    const b = res.body;
+    if (b.found && b.item) {
+      if (b.item.status === 'WAITING') {
+        state.selectedWaitingIds.add(b.item.id);
+        state.tab = 'waiting';
+      } else {
+        state.tab = 'incoming';
+      }
+      render();
+    } else if (b.message && !b.can_create) {
+      showNotice(b.message, 'warn');
+    } else if (b.prompt === 'create_fallback') {
+      state.fallbackCode = code;
+      state.tab = 'waiting';
+      render();
+    } else if (b.prompt === 'doc_create') {
+      state.tab = 'docs';
+      render();
+      const inp = $('docCodeInput');
+      if (inp) inp.value = code;
+    }
+  }
+
+  function bindEvents() {
+    const pinInp = $('shipPinInput');
+    if (pinInp) {
+      pinInp.addEventListener('input', (e) => {
+        state.pinValue = e.target.value.replace(/\D/g, '').slice(0, 4);
+        e.target.value = state.pinValue;
+      });
+    }
+
+    for (const el of document.querySelectorAll('[data-toggle-wait]')) {
+      el.addEventListener('click', () => {
+        const id = Number(el.dataset.toggleWait);
+        if (state.selectedWaitingIds.has(id)) state.selectedWaitingIds.delete(id);
+        else state.selectedWaitingIds.add(id);
+        render();
+      });
+    }
+
+    for (const el of document.querySelectorAll('[data-listbox-toggle]')) {
+      el.addEventListener('click', () => {
+        const key = el.dataset.listboxToggle;
+        if (key === 'driver') state.driverListboxOpen = !state.driverListboxOpen;
+        if (key === 'destUnit') state.destListboxOpen = !state.destListboxOpen;
+        render();
+      });
+    }
+
+    for (const el of document.querySelectorAll('[data-listbox-pick]')) {
+      el.addEventListener('click', () => {
+        const key = el.dataset.listboxPick;
+        const val = el.dataset.val;
+        if (key === 'driver') {
+          state.selectedDriverId = Number(val);
+          state.driverListboxOpen = false;
+        }
+        if (key === 'destUnit') {
+          state.destUnitCode = val;
+          state.destListboxOpen = false;
+        }
+        render();
+      });
+    }
+
+    const btnShip = $('btnShipSelected');
+    if (btnShip) {
+      btnShip.addEventListener('click', async () => {
+        const ids = [...state.selectedWaitingIds];
+        if (!ids.length) {
+          showNotice('กรุณาติ๊กเลือกรายการที่จะส่งขึ้นรถอย่างน้อย 1 ใบ', 'warn');
+          return;
+        }
+        if (!/^\d{4}$/.test(state.pinValue)) {
+          showNotice('กรุณาใส่รหัสขนส่ง 4 หลัก', 'warn');
+          return;
+        }
+        const r = await dispatchMutation('ship', {
+          item_ids: ids,
+          driver_id: state.selectedDriverId,
+          pin: state.pinValue,
+        });
+        if (r.ok) {
+          state.selectedWaitingIds.clear();
+          state.pinValue = '';
+          showNotice('ยืนยันส่งของขึ้นรถเรียบร้อย', 'ok');
+          await loadItems();
+        }
+      });
+    }
+
+    for (const btn of document.querySelectorAll('[data-cancel-item]')) {
+      btn.addEventListener('click', async () => {
+        const id = Number(btn.dataset.cancelItem);
+        const reason = window.prompt('ระบุเหตุผลที่ยกเลิกใบโอนนี้:') || '';
+        if (!reason.trim()) return;
+        const r = await dispatchMutation('cancel', { item_id: id, reason });
+        if (r.ok) {
+          showNotice('ยกเลิกรายการเรียบร้อย', 'ok');
+          await loadItems();
+        }
+      });
+    }
+
+    for (const btn of document.querySelectorAll('[data-rcv-full]')) {
+      btn.addEventListener('click', async () => {
+        const id = Number(btn.dataset.rcvFull);
+        const rem = Number(btn.dataset.rem);
+        const r = await dispatchMutation('receive', { item_id: id, qty: rem });
+        if (r.ok && r.body?.require_confirm_wrong_place) {
+          if (window.confirm('ใบโอนนี้ไม่ใช่ปลายทางของสาขาคุณ ยืนยันรับผิดสาขาหรือไม่?')) {
+            await dispatchMutation('receive', {
+              item_id: id,
+              qty: rem,
+              confirm_wrong_place: true,
+            });
+          }
+        }
+        await loadItems();
+      });
+    }
+
+    for (const btn of document.querySelectorAll('[data-rcv-short]')) {
+      btn.addEventListener('click', async () => {
+        const id = Number(btn.dataset.rcvShort);
+        const rem = Number(btn.dataset.rem);
+        const raw = window.prompt(`ระบุจำนวนลังที่ได้รับจริง (จากที่เหลือ ${rem} ลัง):`, '1');
+        if (raw === null) return;
+        const qty = Math.max(0, parseInt(raw, 10) || 0);
+        await dispatchMutation('receive', { item_id: id, qty });
+        await loadItems();
+      });
+    }
+
+    for (const btn of document.querySelectorAll('[data-confirm-full]')) {
+      btn.addEventListener('click', async () => {
+        const id = Number(btn.dataset.confirmFull);
+        await dispatchMutation('confirm', { item_id: id, short_qty: 0 });
+        await loadItems();
+      });
+    }
+
+    for (const btn of document.querySelectorAll('[data-confirm-short]')) {
+      btn.addEventListener('click', async () => {
+        const id = Number(btn.dataset.confirmShort);
+        const raw = window.prompt('ระบุจำนวนลังที่ขาด:', '1');
+        if (raw === null) return;
+        const shortQty = Math.max(1, parseInt(raw, 10) || 1);
+        await dispatchMutation('confirm', { item_id: id, short_qty: shortQty });
+        await loadItems();
+      });
+    }
+
+    const btnConfirmFb = $('btnConfirmFallback');
+    if (btnConfirmFb) {
+      btnConfirmFb.addEventListener('click', async () => {
+        const toUnit = $('fbDestInput').value.trim().toUpperCase();
+        const boxQty = parseInt($('fbQtyInput').value, 10) || 1;
+        const r = await dispatchMutation('create_fallback', {
+          code: state.fallbackCode,
+          to_unit: toUnit,
+          box_qty: boxQty,
+        });
+        if (r.ok) {
+          state.fallbackCode = '';
+          await loadItems();
+        }
+      });
+    }
+    const btnCancelFb = $('btnCancelFallback');
+    if (btnCancelFb) {
+      btnCancelFb.addEventListener('click', () => {
+        state.fallbackCode = '';
+        render();
+      });
+    }
+
+    const btnCreateDoc = $('btnCreateDoc');
+    if (btnCreateDoc) {
+      btnCreateDoc.addEventListener('click', async () => {
+        const code = $('docCodeInput').value.trim().toUpperCase();
+        const recipientName = $('docRecipientInput').value.trim();
+        const description = $('docDescInput').value.trim();
+        const r = await dispatchMutation('doc_create', {
+          code,
+          to_unit: state.destUnitCode,
+          recipient_name: recipientName,
+          description,
+        });
+        if (r.ok) {
+          showNotice(`สร้างรายการซองเอกสาร ${code} สถานะรอรถเรียบร้อย`, 'ok');
+          state.tab = 'waiting';
+          await loadItems();
+        }
+      });
+    }
+
+    const btnSendEnv = $('btnSendEnv');
+    if (btnSendEnv) {
+      btnSendEnv.addEventListener('click', async () => {
+        const code = $('docCodeInput').value.trim().toUpperCase();
+        const description = $('docDescInput').value.trim();
+        const r = await dispatchMutation('env_send', { code, description });
+        if (r.ok) {
+          showNotice(`เปิดรอบส่งซองเวียน ${code} เรียบร้อย`, 'ok');
+          state.tab = 'waiting';
+          await loadItems();
+        }
+      });
+    }
+
+    const btnPack = $('btnPackAllWaitingDocs');
+    if (btnPack) {
+      btnPack.addEventListener('click', async () => {
+        const boxCode = $('boxCodeInput').value.trim().toUpperCase();
+        const docIds = state.items
+          .filter((it) => (it.kind === 'DOC' || it.kind === 'ENV') && it.status === 'WAITING')
+          .map((it) => it.id);
+        if (!docIds.length) {
+          showNotice('ไม่มีซองเอกสารที่รอรถให้บรรจุลงกล่อง', 'warn');
+          return;
+        }
+        const r = await dispatchMutation('box_pack', { box_code: boxCode, item_ids: docIds });
+        if (r.ok) {
+          showNotice(`บรรจุ ${docIds.length} ซองลงกล่อง ${boxCode} เรียบร้อย`, 'ok');
+          state.tab = 'waiting';
+          await loadItems();
+        }
+      });
+    }
+
+    const pdfInput = $('pdfFileInput');
+    if (pdfInput) {
+      pdfInput.addEventListener('change', async () => {
+        const file = pdfInput.files && pdfInput.files[0];
+        if (!file) return;
+        const buf = await file.arrayBuffer();
+        const bytes = new Uint8Array(buf);
+        const rawItems = await extractPdfItems(bytes);
+        let bin = '';
+        for (let i = 0; i < bytes.length; i += 0x8000) {
+          bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+        }
+        state.pdfBase64 = btoa(bin);
+        state.pdfPreview = parseSummary(rawItems);
+        render();
+      });
+    }
+
+    const btnConfirmUpload = $('btnConfirmUpload');
+    if (btnConfirmUpload) {
+      btnConfirmUpload.addEventListener('click', async () => {
+        if (!state.pdfPreview || !state.pdfBase64) return;
+        const r = await dispatchMutation('upload_rows', {
+          rows: state.pdfPreview.rows,
+          pdf_base64: state.pdfBase64,
+        });
+        if (r.ok) {
+          state.pdfPreview = null;
+          state.pdfBase64 = '';
+          state.tab = 'waiting';
+          showNotice(`นำเข้าใบโอนเรียบร้อย (สร้างใหม่ ${r.body?.created ?? 0} ใบ)`, 'ok');
+          await loadItems();
+        }
+      });
+    }
+
+    for (const btn of document.querySelectorAll('[data-sort-code]')) {
+      btn.addEventListener('click', () => handleCodeScanned(btn.dataset.sortCode));
+    }
+
+    const btnReloadOv = $('btnReloadOverview');
+    if (btnReloadOv) {
+      btnReloadOv.addEventListener('click', async () => {
+        const res = await staffApi('overview');
+        if (res.ok) {
+          state.overviewData = res.body;
+          render();
+        }
+      });
+    }
+
+    // Settings actions
+    const btnAddDrv = $('btnAddDriver');
+    if (btnAddDrv) {
+      btnAddDrv.addEventListener('click', async () => {
+        const name = $('newDriverName').value.trim();
+        if (!name) return;
+        const r = await dispatchMutation('drivers_create', { name });
+        if (r.ok && r.body?.pin) {
+          showNotice(`ออกรหัสคนขับ "${name}" สำเร็จ รหัส PIN คือ ${r.body.pin} (จดไว้แสดงครั้งเดียว)`, 'ok');
+          await loadItems();
+        }
+      });
+    }
+
+    for (const btn of document.querySelectorAll('[data-reset-pin]')) {
+      btn.addEventListener('click', async () => {
+        const id = Number(btn.dataset.resetPin);
+        const r = await dispatchMutation('drivers_reset_pin', { driver_id: id });
+        if (r.ok && r.body?.pin) {
+          showNotice(`รหัส PIN ใหม่คือ ${r.body.pin} (แสดงครั้งเดียว)`, 'ok');
+        }
+      });
+    }
+
+    for (const btn of document.querySelectorAll('[data-unlock-drv]')) {
+      btn.addEventListener('click', async () => {
+        const id = Number(btn.dataset.unlockDrv);
+        await dispatchMutation('drivers_unlock', { driver_id: id });
+        showNotice('ปลดล็อกรหัสคนขับเรียบร้อย', 'ok');
+      });
+    }
+
+    for (const btn of document.querySelectorAll('[data-deact-drv]')) {
+      btn.addEventListener('click', async () => {
+        const id = Number(btn.dataset.deactDrv);
+        await dispatchMutation('drivers_deactivate', { driver_id: id, active: false });
+        await loadItems();
+      });
+    }
+
+    const btnSaveUnit = $('btnSaveUnit');
+    if (btnSaveUnit) {
+      btnSaveUnit.addEventListener('click', async () => {
+        const code = $('cfgUnitCode').value.trim().toUpperCase();
+        const name = $('cfgUnitName').value.trim() || code;
+        const envPrefix = $('cfgEnvPrefix').value.trim().toUpperCase() || null;
+        await dispatchMutation('units_save', {
+          code,
+          name,
+          kind: envPrefix ? 'dept' : 'branch',
+          pilot: true,
+          env_prefix: envPrefix,
+        });
+        showNotice(`บันทึกหน่วยงาน ${code} เรียบร้อย`, 'ok');
+      });
+    }
+
+    const btnSaveKindRule = $('btnSaveKindRule');
+    if (btnSaveKindRule) {
+      btnSaveKindRule.addEventListener('click', async () => {
+        await dispatchMutation('kind_rules_save', { kind: 'branch', require_dest_confirm: true });
+        showNotice('บันทึกกฎยืนยันปลายทางเรียบร้อย', 'ok');
+      });
+    }
+
+    const btnSaveContainer = $('btnSaveContainer');
+    if (btnSaveContainer) {
+      btnSaveContainer.addEventListener('click', async () => {
+        const code = $('cfgUnitCode').value.trim().toUpperCase() || 'BT-PM076-04';
+        await dispatchMutation('containers_save', {
+          code,
+          kind: 'ENV',
+          owner_unit: 'BO-TO',
+          branch_unit: 'PM076',
+          active: true,
+        });
+        showNotice(`ลงทะเบียนซอง ${code} เรียบร้อย`, 'ok');
+      });
+    }
+
+    const btnGrantSorter = $('btnGrantSorter');
+    if (btnGrantSorter) {
+      btnGrantSorter.addEventListener('click', async () => {
+        const u = $('cfgRoleUser').value.trim().toLowerCase();
+        if (!u) return;
+        await dispatchMutation('roles_save', { username: u, role: 'SORTER' });
+        showNotice(`เพิ่มสิทธิ์คนคัดแยกให้ ${u} เรียบร้อย`, 'ok');
+      });
+    }
+
+    const btnAddHoliday = $('btnAddHoliday');
+    if (btnAddHoliday) {
+      btnAddHoliday.addEventListener('click', async () => {
+        const day = $('cfgHolidayDate').value;
+        if (!day) return;
+        await dispatchMutation('holidays_save', { day, note: 'วันหยุดบริษัท' });
+        showNotice(`เพิ่มวันหยุด ${day} เรียบร้อย`, 'ok');
+      });
+    }
+
+    const btnVoidQr = $('btnVoidQr');
+    if (btnVoidQr) {
+      btnVoidQr.addEventListener('click', async () => {
+        const code = $('cfgVoidQrCode').value.trim().toUpperCase();
+        if (!code) return;
+        await dispatchMutation('qr_void', { code });
+        showNotice(`ยกเลิกรหัส ${code} เรียบร้อย`, 'ok');
+      });
+    }
+  }
+
+  async function loadItems() {
+    await flushOfflineQueue();
+    const scope =
+      state.tab === 'incoming'
+        ? 'incoming'
+        : state.tab === 'sorting'
+          ? 'sorting'
+          : state.tab === 'overview'
+            ? 'all-admin'
+            : 'outgoing';
+    const res = await staffApi('list', { scope });
+    if (res.ok && res.body) {
+      state.items = res.body.items || state.items;
+      if (res.body.units?.length) state.units = res.body.units;
+      if (res.body.drivers?.length) state.drivers = res.body.drivers;
+      if (res.body.people) state.people = res.body.people;
+      if (res.body.roles) state.roles = res.body.roles;
+      // Load details or signed photo URL on demand via staffApi('item') / staffApi('photo_url')
+    }
+    if (state.tab === 'overview') {
+      const ov = await staffApi('overview');
+      if (ov.ok) state.overviewData = ov.body;
+    }
+    render();
+  }
+
+  export async function openItemDetail(id) {
+    const res = await staffApi('item', { id });
+    if (res.ok && res.body?.item?.flags?.photo_path) {
+      await staffApi('photo_url', { path: res.body.item.flags.photo_path });
+    }
+    return res;
+  }
+
+  // Tab bar navigation
+  for (const btn of document.querySelectorAll('#mainTabs .wb-tab')) {
+    btn.addEventListener('click', () => {
+      state.tab = btn.dataset.tab;
+      loadItems();
+    });
+  }
+
+  // Manual barcode search
+  $('btnManualGo').addEventListener('click', () => {
+    handleCodeScanned($('manualCodeInput').value);
+  });
+  $('manualCodeInput').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') handleCodeScanned($('manualCodeInput').value);
+  });
+
+  // Camera modal
+  let activeScanner = null;
+  $('btnOpenCamera').addEventListener('click', async () => {
+    $('camModal').hidden = false;
+    activeScanner = await startScan($('camVideo'), (code) => {
+      if (activeScanner) activeScanner.stop();
+      $('camModal').hidden = true;
+      handleCodeScanned(code);
+    });
+  });
+  $('btnCloseCamera').addEventListener('click', () => {
+    if (activeScanner) activeScanner.stop();
+    $('camModal').hidden = true;
+  });
+
+  window.addEventListener('online', () => {
+    flushOfflineQueue().then(loadItems);
+  });
+
+  // Expose state setter for automated tests and screenshots
+  window.__TT_APP_STATE__ = state;
+  window.__TT_APP_RENDER__ = render;
+
+  // Bootstrap from ?sso= bridge link or saved session
+  (async () => {
+    const params = new URLSearchParams(window.location.search);
+    const sso = params.get('sso');
+    if (sso) {
+      const ex = await exchangeStaffLink(sso);
+      if (ex.ok && ex.body?.staff) {
+        state.staff = ex.body.staff;
+        state.roles = ex.body.roles || [];
+        window.history.replaceState({}, '', window.location.pathname);
+      }
+    } else {
+      const saved = getSavedStaffSession();
+      if (saved?.staff) {
+        state.staff = saved.staff;
+        state.roles = saved.roles || state.roles;
+      }
+    }
+    await loadItems();
+  })();
+</script>
+</body>
+</html>

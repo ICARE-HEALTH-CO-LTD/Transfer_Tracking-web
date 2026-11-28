@@ -1,0 +1,274 @@
+<!doctype html>
+<html lang="th">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>พิมพ์สติกเกอร์ QR (203 dpi Thermal & A4) — ระบบติดตามขนส่ง</title>
+  <link rel="stylesheet" href="app.css">
+  <style>
+    /* Exact 203 dpi thermal roll geometry:
+       3.15 in (80.01 mm) wide roll, 3 labels per row, each label 26 x 19 mm.
+       QR Version 1-M (21x21 modules), 4 dots/module at 203 dpi = 0.50 mm/module.
+       QR body = 10.50 mm, 4-module quiet zone = 2.00 mm each side (14.50 x 14.50 mm total).
+       Never scale the QR image by a non-integer factor. */
+    @page {
+      size: 3.15in 0.75in;
+      margin: 0;
+    }
+
+    .print-toolbar {
+      padding: 12px;
+      background: var(--c-card);
+      border-bottom: 2px solid var(--c-rule);
+    }
+
+    .thermal-sheet {
+      width: 3.15in;
+      margin: 12px auto;
+      background: #FFFFFF;
+      color: #000000;
+      border: 1px dashed var(--c-rule);
+    }
+    .thermal-row {
+      width: 3.15in;
+      height: 19mm;
+      display: grid;
+      grid-template-columns: repeat(3, 26mm);
+      justify-content: space-between;
+      align-items: center;
+      page-break-after: always;
+      break-after: page;
+    }
+    .thermal-label {
+      width: 26mm;
+      height: 19mm;
+      display: flex;
+      align-items: center;
+      justify-content: flex-start;
+      padding: 1mm 0.5mm;
+      overflow: hidden;
+      background: #FFFFFF;
+      color: #000000;
+    }
+    .qr-box {
+      width: 14.5mm;
+      height: 14.5mm;
+      flex-shrink: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .qr-box svg {
+      display: block;
+      width: 14.5mm;
+      height: 14.5mm;
+      shape-rendering: crispEdges;
+    }
+    .qr-caption {
+      flex: 1;
+      min-width: 0;
+      padding-left: 0.5mm;
+      font-family: var(--font-mono);
+      color: #000000;
+      line-height: 1.05;
+    }
+    .qr-prefix {
+      font-size: 11pt;
+      font-weight: 700;
+      display: block;
+    }
+    .qr-digits {
+      font-size: 8.5pt;
+      font-weight: 700;
+      display: block;
+      word-break: break-all;
+    }
+
+    /* A4 Sheet Mode */
+    .a4-sheet {
+      width: 210mm;
+      min-height: 297mm;
+      margin: 12px auto;
+      padding: 12mm 10mm;
+      background: #FFFFFF;
+      color: #000000;
+      border: 1px solid var(--c-rule);
+      display: grid;
+      grid-template-columns: repeat(var(--a4-cols, 4), 1fr);
+      gap: 4mm;
+      align-content: start;
+    }
+    .a4-label {
+      height: 24mm;
+      border: 1px dotted #999999;
+      display: flex;
+      align-items: center;
+      padding: 2mm;
+      gap: 2mm;
+    }
+
+    @media print {
+      body {
+        background: #FFFFFF;
+      }
+      .no-print {
+        display: none !important;
+      }
+      .thermal-sheet, .a4-sheet {
+        margin: 0;
+        border: none;
+      }
+    }
+  </style>
+</head>
+<body>
+<div class="app-shell no-print" style="min-height:auto;">
+  <header class="wb-top">
+    <div class="wb-top-row">
+      <div>
+        <span class="wb-code-stamp">QR LABEL PRINTER · 203 DPI</span>
+        <h1 class="wb-title">พิมพ์สติกเกอร์ QR ซองเอกสาร</h1>
+      </div>
+      <div class="wb-unit-box">
+        <a href="app.html" class="btn" style="min-height:36px;">กลับหน้าหลัก</a>
+      </div>
+    </div>
+  </header>
+
+  <section class="print-toolbar">
+    <div style="display:flex; gap:8px; margin-bottom:10px;">
+      <button type="button" class="btn ink" id="btnModeThermal" style="flex:1;">สติกเกอร์ความร้อน 3 ดวง/แถว (26×19 มม.)</button>
+      <button type="button" class="btn" id="btnModeA4" style="flex:1;">แผ่นสติกเกอร์ A4 (แผนกสำนักงาน)</button>
+    </div>
+    <div style="display:grid; grid-template-columns: 1fr 1fr; gap:8px; margin-bottom:10px;">
+      <div>
+        <label class="field-label" for="reserveCountInput">จำนวนดวงที่จะจองรหัส D</label>
+        <input type="number" id="reserveCountInput" class="text-input" value="9" min="3" max="120" step="3">
+      </div>
+      <div>
+        <label class="field-label" for="customEnvInput">หรือพิมพ์รหัสซองเวียน/กล่องรวม</label>
+        <input type="text" id="customEnvInput" class="text-input" style="font-family:var(--font-mono);" placeholder="BT-PM076-01, BT-PM076-02">
+      </div>
+    </div>
+    <div style="display:flex; gap:8px;">
+      <button type="button" class="btn" id="btnReserveQr" style="flex:1;">จองรหัสใหม่จากระบบ</button>
+      <button type="button" class="btn primary" id="btnPrintNow" style="flex:1;">สั่งพิมพ์ (100% ห้ามย่อขยาย)</button>
+    </div>
+  </section>
+</div>
+
+<main id="printCanvas"></main>
+
+<script type="module">
+  import { staffApi } from './lib/api.js';
+  import { renderQrSvg } from './vendor/qr-encode.js';
+
+  const state = {
+    mode: 'thermal', // 'thermal' | 'a4'
+    codes: [
+      'D0001234', 'D0001235', 'D0001236',
+      'D0001237', 'D0001238', 'D0001239',
+      'BT-PM076-01', 'BT-PM076-02', 'BT-PM076-03',
+    ],
+  };
+
+  const $ = (id) => document.getElementById(id);
+
+  function splitLabelCode(code) {
+    if (/^D\d{7}$/.test(code)) {
+      return { top: code.slice(0, 4), bottom: code.slice(4) };
+    }
+    const parts = code.split('-');
+    if (parts.length >= 3) {
+      return { top: `${parts[0]}-${parts[1]}`, bottom: parts.slice(2).join('-') };
+    }
+    return { top: code.slice(0, 5), bottom: code.slice(5) };
+  }
+
+  function renderLabels() {
+    const container = $('printCanvas');
+    $('btnModeThermal').className = state.mode === 'thermal' ? 'btn ink' : 'btn';
+    $('btnModeA4').className = state.mode === 'a4' ? 'btn ink' : 'btn';
+
+    if (state.mode === 'thermal') {
+      const rows = [];
+      for (let i = 0; i < state.codes.length; i += 3) {
+        const chunk = state.codes.slice(i, i + 3);
+        rows.push(`
+          <div class="thermal-row">
+            ${chunk
+              .map((code) => {
+                const sp = splitLabelCode(code);
+                return `
+                  <div class="thermal-label">
+                    <div class="qr-box">${renderQrSvg(code, { moduleMm: 0.5, quietModules: 4 })}</div>
+                    <div class="qr-caption">
+                      <span class="qr-prefix">${sp.top}</span>
+                      <span class="qr-digits">${sp.bottom}</span>
+                    </div>
+                  </div>`;
+              })
+              .join('')}
+          </div>
+        `);
+      }
+      container.innerHTML = `<div class="thermal-sheet">${rows.join('')}</div>`;
+    } else {
+      container.innerHTML = `
+        <div class="a4-sheet">
+          ${state.codes
+            .map((code) => {
+              const sp = splitLabelCode(code);
+              return `
+                <div class="a4-label">
+                  <div class="qr-box">${renderQrSvg(code, { moduleMm: 0.5, quietModules: 4 })}</div>
+                  <div class="qr-caption">
+                    <span class="qr-prefix">${sp.top}</span>
+                    <span class="qr-digits">${sp.bottom}</span>
+                  </div>
+                </div>`;
+            })
+            .join('')}
+        </div>
+      `;
+    }
+  }
+
+  $('btnModeThermal').addEventListener('click', () => {
+    state.mode = 'thermal';
+    renderLabels();
+  });
+
+  $('btnModeA4').addEventListener('click', () => {
+    state.mode = 'a4';
+    renderLabels();
+  });
+
+  $('customEnvInput').addEventListener('input', (e) => {
+    const raw = e.target.value
+      .split(/[\s,]+/)
+      .map((s) => s.trim().toUpperCase())
+      .filter(Boolean);
+    if (raw.length) {
+      state.codes = raw;
+      renderLabels();
+    }
+  });
+
+  $('btnReserveQr').addEventListener('click', async () => {
+    const count = Math.max(1, parseInt($('reserveCountInput').value, 10) || 9);
+    const res = await staffApi('qr_reserve', { count });
+    if (res.ok && Array.isArray(res.body?.codes)) {
+      state.codes = res.body.codes;
+      renderLabels();
+    }
+  });
+
+  $('btnPrintNow').addEventListener('click', () => {
+    window.print();
+  });
+
+  renderLabels();
+</script>
+</body>
+</html>

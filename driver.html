@@ -1,0 +1,798 @@
+<!doctype html>
+<html lang="th">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>หน้าขนส่ง (Driver Manifest) — ระบบติดตามขนส่ง</title>
+  <link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div class="app-shell">
+  <header class="wb-top">
+    <div class="wb-top-row">
+      <div>
+        <span class="wb-code-stamp">DRIVER MANIFEST · ขนส่ง</span>
+        <h1 class="wb-title">ใบกำกับของบนรถขนส่ง</h1>
+      </div>
+      <div class="wb-unit-box">
+        <span class="wb-unit-code" id="hdrDriverName">เลือกคนขับ</span>
+        <span class="wb-unit-sub" id="hdrDeviceMode">เครื่องกลาง / มือถือ</span>
+      </div>
+    </div>
+  </header>
+
+  <nav class="wb-tabs" id="driverTabs" role="tablist" aria-label="เมนูคนขับ">
+    <button type="button" class="wb-tab" role="tab" data-tab="truck" aria-selected="true">
+      <span>ของบนรถ</span>
+      <span class="wb-tab-count" id="cntOnTruck">[0]</span>
+    </button>
+    <button type="button" class="wb-tab" role="tab" data-tab="handover" aria-selected="false">
+      <span>รับต่อคลัง</span>
+      <span class="wb-tab-count" id="cntAtHub">[0]</span>
+    </button>
+    <button type="button" class="wb-tab" role="tab" data-tab="deliver" aria-selected="false">
+      <span>วางส่งเอง</span>
+      <span class="wb-tab-count">POD</span>
+    </button>
+    <button type="button" class="wb-tab" role="tab" data-tab="auth" aria-selected="false">
+      <span>คนขับ</span>
+      <span class="wb-tab-count">PIN</span>
+    </button>
+  </nav>
+
+  <div id="drvNotice" class="notice-bar" role="status" aria-live="polite" hidden></div>
+
+  <div class="scan-bar">
+    <button type="button" class="btn ink" id="btnDrvCamera" aria-label="เปิดกล้องสแกนใบปะหน้า">
+      <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2M7 8v8M12 8v8M17 8v8"/></svg>
+      <span>สแกนป้าย</span>
+    </button>
+    <input type="text" class="scan-input" id="drvCodeInput" aria-label="พิมพ์เลขใบโอนหรือรหัสซอง" placeholder="เลขใบโอน / รหัสกล่อง...">
+    <button type="button" class="btn" id="btnDrvScanGo">ค้นหา</button>
+  </div>
+
+  <main id="drvMain" style="flex:1; display:flex; flex-direction:column;"></main>
+</div>
+
+<div class="modal-scrim" id="drvCamModal" hidden>
+  <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="drvCamTitle">
+    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+      <h2 id="drvCamTitle" style="font-size:18px;">สแกนใบปะหน้าลัง / กล่องเอกสาร</h2>
+      <button type="button" class="btn" id="btnCloseDrvCam">ปิดกล้อง</button>
+    </div>
+    <video id="drvCamVideo" class="cam-video" playsinline muted></video>
+  </div>
+</div>
+
+<script type="module">
+  import {
+    driverApi,
+    getSavedDriverAuth,
+    saveDriverAuth,
+  } from './lib/api.js';
+  import { enqueue, flush } from './lib/queue.js';
+  import { startScan } from './lib/scan.js';
+
+  const state = {
+    tab: 'truck',
+    drivers: [
+      { id: 1, name: 'เท่ง+' },
+      { id: 2, name: 'น้อย' },
+      { id: 3, name: 'ศักดิ์+' },
+      { id: 4, name: 'อั้น+' },
+    ],
+    selectedDriverId: 1,
+    driverListboxOpen: false,
+    pin: '',
+    rememberDevice: false,
+    token: null,
+    onTruck: [],
+    atHub: [],
+    selectedIds: new Set(),
+    unloadMode: false,
+    unloadSelectedIds: new Set(),
+    photoBase64: '',
+  };
+
+  function topLevelOnTruck() {
+    return state.onTruck.filter((it) => it.parent_box_id == null);
+  }
+
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) =>
+    String(s ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+
+  function showNotice(text, tone = 'warn') {
+    const el = $('drvNotice');
+    if (!text) {
+      el.hidden = true;
+      return;
+    }
+    el.className = `notice-bar ${tone}`;
+    el.textContent = text;
+    el.hidden = false;
+  }
+
+  function currentDriverName() {
+    const d = state.drivers.find((x) => Number(x.id) === Number(state.selectedDriverId));
+    return d ? d.name : 'เลือกคนขับ';
+  }
+
+  async function runDriverMutation(action, payload) {
+    const authFields = state.token
+      ? {}
+      : { driver_id: state.selectedDriverId, pin: state.pin };
+    const opId = enqueue(action, { ...payload, ...authFields });
+    const results = await flush(async (entry) => {
+      return await driverApi(entry.action, entry.payload);
+    });
+    const mine = results.find((r) => r.op_id === opId);
+    if (!mine) {
+      showNotice('บันทึกในคิวออฟไลน์แล้ว จะส่งเมื่อมีสัญญาณเน็ต', 'warn');
+      return { queued: true };
+    }
+    if (!mine.ok) {
+      showNotice(mine.body?.error || 'ทำรายการไม่สำเร็จ', 'bad');
+      return { ok: false, body: mine.body };
+    }
+    if (!state.rememberDevice) {
+      state.pin = '';
+    }
+    return { ok: true, body: mine.body };
+  }
+
+  function renderDriverPicker() {
+    return `
+      <div class="listbox-wrap">
+        <button type="button" class="listbox-btn" id="btnToggleDrvList" aria-haspopup="listbox" aria-expanded="${
+          state.driverListboxOpen ? 'true' : 'false'
+        }">
+          <span>${esc(currentDriverName())}</span>
+          <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+        </button>
+        ${
+          state.driverListboxOpen
+            ? `<ul class="listbox-menu down" role="listbox" aria-label="รายชื่อคนขับ">
+                ${state.drivers
+                  .map(
+                    (d) => `
+                  <li class="listbox-option" role="option" tabindex="0" data-pick-drv="${d.id}" aria-selected="${
+                      Number(d.id) === Number(state.selectedDriverId) ? 'true' : 'false'
+                    }">
+                    <span>${esc(d.name)}</span>
+                  </li>`,
+                  )
+                  .join('')}
+              </ul>`
+            : ''
+        }
+      </div>
+    `;
+  }
+
+  function renderUnloadSelectView() {
+    const list = topLevelOnTruck();
+    const selCount = list.filter((it) => state.unloadSelectedIds.has(it.id)).length;
+    const keepCount = list.length - selCount;
+    return `
+      <div class="sec-bar">
+        <h2>เลือกลงของที่คลัง</h2>
+        <span class="sec-meta" style="white-space:nowrap;">ลงคลัง ${selCount} · เก็บบนรถ ${keepCount}</span>
+      </div>
+
+      <div style="padding:10px 12px 0; display:flex; align-items:center; justify-content:space-between; gap:8px;">
+        <span style="font-size:13px; color:var(--c-ink-2); font-weight:600;">เอาติ๊กออกสำหรับรายการที่จะเก็บบนรถข้ามคืน</span>
+        <button type="button" class="btn" id="btnCancelUnloadMode" style="min-height:44px; padding:0 14px; white-space:nowrap;">กลับ</button>
+      </div>
+
+      <div class="ticket-list">
+        ${
+          list.length === 0
+            ? `<div class="panel" style="text-align:center; padding:28px 16px;">
+                <p style="font-weight:700;">ไม่มีรายการค้างบนรถของคุณ</p>
+              </div>`
+            : list
+                .map((it) => {
+                  const sel = state.unloadSelectedIds.has(it.id);
+                  const childCount =
+                    it.kind === 'BOX'
+                      ? state.onTruck.filter((c) => c.parent_box_id === it.id).length
+                      : 0;
+                  const qtyLabel =
+                    it.kind === 'BOX'
+                      ? childCount > 0
+                        ? `กล่องรวม (${childCount} ซอง)`
+                        : 'กล่องรวม'
+                      : it.kind !== 'TO'
+                        ? 'ซองเอกสาร'
+                        : `${it.box_qty} ลัง`;
+                  return `
+                  <article class="ticket ${sel ? 'selected' : ''}">
+                    <div class="ticket-main">
+                      <div class="ticket-check" role="checkbox" tabindex="0" aria-checked="${
+                        sel ? 'true' : 'false'
+                      }" data-drv-check="${it.id}" aria-label="เลือกลงคลัง ${esc(it.code)}">
+                        <div class="chk-box">
+                          ${
+                            sel
+                              ? '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 13l4 4L19 7"/></svg>'
+                              : ''
+                          }
+                        </div>
+                      </div>
+                      <div class="ticket-body">
+                        <div class="ticket-top">
+                          <span class="to-no">${esc(it.code)}</span>
+                          <span class="qty-stamp ${it.kind !== 'TO' ? 'env' : ''}">${esc(qtyLabel)}</span>
+                        </div>
+                        <div class="route-track">
+                          <span class="rt-node">${esc(it.from_unit)}</span>
+                          <span class="rt-line done"></span>
+                          <span class="rt-node active">${sel ? 'ลงคลัง' : 'เก็บบนรถ'}</span>
+                          <span class="rt-line"></span>
+                          <span class="rt-node dest">${esc(it.to_unit)}</span>
+                        </div>
+                        <div class="ticket-foot">
+                          <span>ปลายทาง: ${esc(it.to_unit)}</span>
+                          <span>${esc(it.remark || it.description || '')}</span>
+                        </div>
+                      </div>
+                    </div>
+                  </article>`;
+                })
+                .join('')
+        }
+      </div>
+
+      <footer class="handover-dock">
+        ${
+          !state.token
+            ? `<div class="dock-grid">
+                <div>
+                  <span class="field-label">ชื่อคนขับ</span>
+                  ${renderDriverPicker()}
+                </div>
+                <div>
+                  <label class="field-label" for="drvPinQuick">รหัส 4 หลัก</label>
+                  <input type="password" inputmode="numeric" maxlength="4" id="drvPinQuick" class="pin-input" value="${esc(
+                    state.pin,
+                  )}" placeholder="••••">
+                </div>
+              </div>`
+            : ''
+        }
+        <button type="button" class="btn primary" id="btnConfirmUnloadHub" style="width:100%;" ${
+          selCount === 0 ? 'disabled' : ''
+        }>
+          ลงของที่คลัง (${selCount} รายการ)
+        </button>
+      </footer>
+    `;
+  }
+
+  function renderTruckTab() {
+    if (state.unloadMode) return renderUnloadSelectView();
+    const list = topLevelOnTruck();
+    const totalBoxes = list.reduce((s, it) => s + (Number(it.box_qty) || 0), 0);
+    return `
+      <div class="sec-bar">
+        <h2>ของบนรถ: ${list.length} ใบ <span style="white-space:nowrap;">(${totalBoxes} ลัง)</span></h2>
+        <span class="sec-meta" style="white-space:nowrap;">คนขับ: ${esc(currentDriverName())}</span>
+      </div>
+
+      <div style="padding:10px 12px 0;">
+        <button type="button" class="btn ink" id="btnUnloadAllHub" style="width:100%; min-height:50px; font-size:16px;">
+          <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 16l4 4 4-4M7 20V4M13 8h8M13 12h8M13 16h5"/></svg>
+          <span>ลงของที่คลัง (${list.length} รายการ)</span>
+        </button>
+      </div>
+
+      <div class="ticket-list">
+        ${
+          list.length === 0
+            ? `<div class="panel" style="text-align:center; padding:28px 16px;">
+                <p style="font-weight:700;">ไม่มีรายการค้างบนรถของคุณ</p>
+              </div>`
+            : list
+                .map((it) => {
+                  const sel = state.selectedIds.has(it.id);
+                  return `
+                  <article class="ticket ${sel ? 'selected' : ''}">
+                    <div class="ticket-main">
+                      <div class="ticket-check" role="checkbox" tabindex="0" aria-checked="${
+                        sel ? 'true' : 'false'
+                      }" data-drv-check="${it.id}" aria-label="เลือก ${esc(it.code)}">
+                        <div class="chk-box">
+                          ${
+                            sel
+                              ? '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 13l4 4L19 7"/></svg>'
+                              : ''
+                          }
+                        </div>
+                      </div>
+                      <div class="ticket-body">
+                        <div class="ticket-top">
+                          <span class="to-no">${esc(it.code)}</span>
+                          <span class="qty-stamp ${it.kind !== 'TO' ? 'env' : ''}">${
+                            it.kind === 'BOX'
+                              ? 'กล่องรวม'
+                              : it.kind !== 'TO'
+                                ? 'ซองเอกสาร'
+                                : `${it.box_qty} ลัง`
+                          }</span>
+                        </div>
+                        <div class="route-track">
+                          <span class="rt-node">${esc(it.from_unit)}</span>
+                          <span class="rt-line done"></span>
+                          <span class="rt-node active">บนรถ (${esc(currentDriverName())})</span>
+                          <span class="rt-line"></span>
+                          <span class="rt-node dest">${esc(it.to_unit)}</span>
+                        </div>
+                        <div class="ticket-foot">
+                          <span>ปลายทาง: ${esc(it.to_unit)}</span>
+                          <span>${esc(it.remark || it.description || '')}</span>
+                        </div>
+                      </div>
+                    </div>
+                  </article>`;
+                })
+                .join('')
+        }
+      </div>
+
+      <footer class="handover-dock">
+        ${
+          !state.token
+            ? `<div class="dock-grid">
+                <div>
+                  <span class="field-label">ชื่อคนขับ</span>
+                  ${renderDriverPicker()}
+                </div>
+                <div>
+                  <label class="field-label" for="drvPinQuick">รหัส 4 หลัก</label>
+                  <input type="password" inputmode="numeric" maxlength="4" id="drvPinQuick" class="pin-input" value="${esc(
+                    state.pin,
+                  )}" placeholder="••••">
+                </div>
+              </div>`
+            : ''
+        }
+        <button type="button" class="btn primary" id="btnGoDeliverNoReceiver" style="width:100%;">
+          <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
+          <span>วางส่งแล้ว ไม่มีผู้รับ (ถ่ายรูปจุดวาง)</span>
+        </button>
+      </footer>
+    `;
+  }
+
+  function renderHandoverTab() {
+    const list = state.atHub;
+    return `
+      <div class="sec-bar">
+        <h2>ของรอสายออกที่คลัง (${list.length} รายการ)</h2>
+        <span class="sec-meta">สแกนหรือติ๊กรับต่อขึ้นรถ</span>
+      </div>
+      <div class="ticket-list">
+        ${
+          list.length === 0
+            ? `<div class="panel" style="text-align:center; padding:28px 16px;">
+                <p style="font-weight:700;">ไม่มีรายการรอสายออกที่คลัง</p>
+              </div>`
+            : list
+                .map((it) => {
+                  const sel = state.selectedIds.has(it.id);
+                  return `
+                  <article class="ticket ${sel ? 'selected' : ''}">
+                    <div class="ticket-main">
+                      <div class="ticket-check" role="checkbox" tabindex="0" aria-checked="${
+                        sel ? 'true' : 'false'
+                      }" data-drv-check="${it.id}">
+                        <div class="chk-box">
+                          ${
+                            sel
+                              ? '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 13l4 4L19 7"/></svg>'
+                              : ''
+                          }
+                        </div>
+                      </div>
+                      <div class="ticket-body">
+                        <div class="ticket-top">
+                          <span class="to-no">${esc(it.code)}</span>
+                          <span class="qty-stamp">${it.box_qty} ลัง</span>
+                        </div>
+                        <div class="route-track">
+                          <span class="rt-node">${esc(it.from_unit)}</span>
+                          <span class="rt-line done"></span>
+                          <span class="rt-node active">พักที่คลัง</span>
+                          <span class="rt-line"></span>
+                          <span class="rt-node dest">${esc(it.to_unit)}</span>
+                        </div>
+                      </div>
+                    </div>
+                  </article>`;
+                })
+                .join('')
+        }
+      </div>
+      <footer class="handover-dock">
+        <div class="dock-grid">
+          <div>
+            <span class="field-label">คนขับสายออกที่รับต่อ</span>
+            ${renderDriverPicker()}
+          </div>
+          <div>
+            <label class="field-label" for="drvPinQuick">รหัส 4 หลัก</label>
+            <input type="password" inputmode="numeric" maxlength="4" id="drvPinQuick" class="pin-input" value="${esc(
+              state.pin,
+            )}" placeholder="••••">
+          </div>
+        </div>
+        <button type="button" class="btn primary" id="btnConfirmHandover" style="width:100%;">
+          ยืนยันรับต่อขึ้นรถสายออก (${state.selectedIds.size} รายการ)
+        </button>
+      </footer>
+    `;
+  }
+
+  function renderDeliverTab() {
+    const selList = state.onTruck.filter((it) => state.selectedIds.has(it.id));
+    const targets = selList.length ? selList : state.onTruck;
+    return `
+      <div class="sec-bar">
+        <h2>วางส่งแล้ว ไม่มีผู้รับปลายทาง</h2>
+        <span class="sec-meta">${targets.length} รายการ</span>
+      </div>
+      <section class="panel">
+        <div class="form-row">
+          <label class="field-label" for="podPhotoInput">ถ่ายรูปจุดวางของ (ไม่บังคับ · เก็บในระบบ 90 วัน)</label>
+          <input type="file" id="podPhotoInput" accept="image/*" capture="environment" class="text-input" style="padding-top:8px;">
+        </div>
+        <div class="form-row">
+          <label class="field-label" for="podNoteInput">หมายเหตุจุดที่วางของ / เวลาที่วางจริง</label>
+          <input type="text" id="podNoteInput" class="text-input" placeholder="เช่น วางไว้ที่ตะกร้าหน้าห้องบัญชี">
+        </div>
+        ${
+          !state.token
+            ? `<div class="dock-grid">
+                <div>
+                  <span class="field-label">ชื่อคนขับ</span>
+                  ${renderDriverPicker()}
+                </div>
+                <div>
+                  <label class="field-label" for="drvPinQuick">รหัส 4 หลัก</label>
+                  <input type="password" inputmode="numeric" maxlength="4" id="drvPinQuick" class="pin-input" value="${esc(
+                    state.pin,
+                  )}" placeholder="••••">
+                </div>
+              </div>`
+            : ''
+        }
+        <button type="button" class="btn primary" id="btnSubmitPod" style="width:100%;">
+          ยืนยันวางส่งแล้ว (${targets.length} รายการ)
+        </button>
+      </section>
+    `;
+  }
+
+  function renderAuthTab() {
+    return `
+      <div class="sec-bar">
+        <h2>ตั้งค่าคนขับบนเครื่องนี้</h2>
+        <span class="sec-meta">${state.token ? 'จำเครื่องนี้ 30 วัน' : 'เครื่องกลางคลัง'}</span>
+      </div>
+      <section class="panel">
+        <div class="form-row">
+          <span class="field-label">เลือกชื่อคนขับ</span>
+          ${renderDriverPicker()}
+        </div>
+        <div class="form-row">
+          <label class="field-label" for="authPinInput">รหัสขนส่ง 4 หลัก</label>
+          <input type="password" inputmode="numeric" maxlength="4" id="authPinInput" class="pin-input" value="${esc(
+            state.pin,
+          )}" placeholder="••••">
+        </div>
+        <div class="form-row" style="display:flex; align-items:center; gap:8px;">
+          <input type="checkbox" id="chkRememberPhone" style="width:22px; height:22px;" ${
+            state.rememberDevice ? 'checked' : ''
+          }>
+          <label for="chkRememberPhone" style="font-weight:700;">เครื่องของฉัน (จำชื่อและรหัสไว้ 30 วัน · ห้ามติ๊กบนเครื่องกลางคลัง)</label>
+        </div>
+        <div style="display:flex; gap:8px;">
+          <button type="button" class="btn primary" id="btnDriverLogin" style="flex:1;">เข้าใช้งานหน้าขนส่ง</button>
+          <button type="button" class="btn danger" id="btnDriverLogout">ล้างค่าที่จำไว้</button>
+        </div>
+      </section>
+    `;
+  }
+
+  export function render() {
+    $('hdrDriverName').textContent = currentDriverName();
+    $('hdrDeviceMode').textContent = state.token ? 'จำเครื่องนี้ 30 วัน' : 'ใส่รหัสทุกครั้งที่กด';
+    $('cntOnTruck').textContent = `[${topLevelOnTruck().length}]`;
+    $('cntAtHub').textContent = `[${state.atHub.length}]`;
+
+    for (const btn of document.querySelectorAll('#driverTabs .wb-tab')) {
+      btn.setAttribute('aria-selected', btn.dataset.tab === state.tab ? 'true' : 'false');
+    }
+
+    const main = $('drvMain');
+    if (state.tab === 'truck') main.innerHTML = renderTruckTab();
+    else if (state.tab === 'handover') main.innerHTML = renderHandoverTab();
+    else if (state.tab === 'deliver') main.innerHTML = renderDeliverTab();
+    else if (state.tab === 'auth') main.innerHTML = renderAuthTab();
+
+    bindEvents();
+  }
+
+  function bindEvents() {
+    const btnToggle = $('btnToggleDrvList');
+    if (btnToggle) {
+      btnToggle.addEventListener('click', () => {
+        state.driverListboxOpen = !state.driverListboxOpen;
+        render();
+      });
+    }
+    for (const opt of document.querySelectorAll('[data-pick-drv]')) {
+      opt.addEventListener('click', () => {
+        state.selectedDriverId = Number(opt.dataset.pickDrv);
+        state.driverListboxOpen = false;
+        render();
+      });
+    }
+
+    for (const inp of [document.getElementById('drvPinQuick'), document.getElementById('authPinInput')]) {
+      if (inp) {
+        inp.addEventListener('input', (e) => {
+          state.pin = e.target.value.replace(/\D/g, '').slice(0, 4);
+          e.target.value = state.pin;
+        });
+      }
+    }
+
+    for (const chk of document.querySelectorAll('[data-drv-check]')) {
+      const toggle = () => {
+        const id = Number(chk.dataset.drvCheck);
+        const set = state.tab === 'truck' && state.unloadMode ? state.unloadSelectedIds : state.selectedIds;
+        if (set.has(id)) set.delete(id);
+        else set.add(id);
+        render();
+      };
+      chk.addEventListener('click', toggle);
+      chk.addEventListener('keydown', (e) => {
+        if (e.key === ' ' || e.key === 'Enter') {
+          e.preventDefault();
+          toggle();
+        }
+      });
+    }
+
+    const btnUnload = $('btnUnloadAllHub');
+    if (btnUnload) {
+      btnUnload.addEventListener('click', () => {
+        const items = topLevelOnTruck();
+        if (!items.length) {
+          showNotice('ไม่มีรายการค้างบนรถของคุณ', 'warn');
+          return;
+        }
+        state.unloadSelectedIds = new Set(items.map((it) => it.id));
+        state.unloadMode = true;
+        render();
+      });
+    }
+
+    const btnCancelUnload = $('btnCancelUnloadMode');
+    if (btnCancelUnload) {
+      btnCancelUnload.addEventListener('click', () => {
+        state.unloadMode = false;
+        render();
+      });
+    }
+
+    const btnConfirmUnload = $('btnConfirmUnloadHub');
+    if (btnConfirmUnload) {
+      btnConfirmUnload.addEventListener('click', async () => {
+        const item_ids = [...state.unloadSelectedIds];
+        if (!item_ids.length) return;
+        const r = await runDriverMutation('unload_hub', { item_ids });
+        if (r.ok) {
+          const unloadedCount = item_ids.length;
+          state.unloadMode = false;
+          state.unloadSelectedIds.clear();
+          await loadMyItems();
+          const leftCount = topLevelOnTruck().length;
+          showNotice(
+            `ลงของที่คลังแล้ว ${unloadedCount} รายการ · ยังอยู่บนรถ ${leftCount} รายการ`,
+            'ok',
+          );
+        }
+      });
+    }
+
+    const btnGoPod = $('btnGoDeliverNoReceiver');
+    if (btnGoPod) {
+      btnGoPod.addEventListener('click', () => {
+        state.tab = 'deliver';
+        render();
+      });
+    }
+
+    const btnHandover = $('btnConfirmHandover');
+    if (btnHandover) {
+      btnHandover.addEventListener('click', async () => {
+        const ids = [...state.selectedIds];
+        if (!ids.length) {
+          showNotice('กรุณาเลือกรายการที่จะรับต่อ', 'warn');
+          return;
+        }
+        const r = await runDriverMutation('handover', { item_ids: ids });
+        if (r.ok) {
+          state.selectedIds.clear();
+          state.tab = 'truck';
+          showNotice('รับต่อของขึ้นรถสายออกเรียบร้อย', 'ok');
+          await loadMyItems();
+        }
+      });
+    }
+
+    const podFile = $('podPhotoInput');
+    if (podFile) {
+      podFile.addEventListener('change', async () => {
+        const file = podFile.files && podFile.files[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = () => {
+          state.photoBase64 = String(reader.result || '');
+        };
+        reader.readAsDataURL(file);
+      });
+    }
+
+    const btnSubmitPod = $('btnSubmitPod');
+    if (btnSubmitPod) {
+      btnSubmitPod.addEventListener('click', async () => {
+        const ids = state.selectedIds.size
+          ? [...state.selectedIds]
+          : state.onTruck.map((it) => it.id);
+        if (!ids.length) {
+          showNotice('ไม่มีรายการที่จะกดวางส่ง', 'warn');
+          return;
+        }
+        const note = $('podNoteInput')?.value?.trim() || '';
+        const r = await runDriverMutation('deliver', {
+          item_ids: ids,
+          note,
+          photo_base64: state.photoBase64 || undefined,
+          client_at: new Date().toISOString(),
+        });
+        if (r.ok) {
+          state.selectedIds.clear();
+          state.photoBase64 = '';
+          state.tab = 'truck';
+          showNotice('บันทึกวางส่งแล้ว ไม่มีผู้รับ เรียบร้อย', 'ok');
+          await loadMyItems();
+        }
+      });
+    }
+
+    const chkRem = $('chkRememberPhone');
+    if (chkRem) {
+      chkRem.addEventListener('change', () => {
+        state.rememberDevice = chkRem.checked;
+      });
+    }
+
+    const btnLogin = $('btnDriverLogin');
+    if (btnLogin) {
+      btnLogin.addEventListener('click', async () => {
+        const res = await driverApi('login', {
+          driver_id: state.selectedDriverId,
+          pin: state.pin,
+          remember: state.rememberDevice,
+        });
+        if (!res.ok) {
+          showNotice(res.body?.error || 'รหัสไม่ถูกต้อง', 'bad');
+          return;
+        }
+        if (res.body?.token) {
+          state.token = res.body.token;
+          saveDriverAuth({
+            driverId: state.selectedDriverId,
+            driverName: currentDriverName(),
+            token: res.body.token,
+          });
+        }
+        state.tab = 'truck';
+        await loadMyItems();
+      });
+    }
+
+    const btnLogout = $('btnDriverLogout');
+    if (btnLogout) {
+      btnLogout.addEventListener('click', () => {
+        state.token = null;
+        state.pin = '';
+        state.rememberDevice = false;
+        saveDriverAuth(null);
+        showNotice('ล้างข้อมูลที่จำไว้เรียบร้อย', 'ok');
+        render();
+      });
+    }
+  }
+
+  async function loadMyItems() {
+    const drvRes = await driverApi('drivers_list');
+    if (drvRes.ok && drvRes.body?.drivers?.length) {
+      state.drivers = drvRes.body.drivers;
+    }
+    if (state.token || /^\d{4}$/.test(state.pin)) {
+      const myRes = await driverApi('my_items', {
+        driver_id: state.selectedDriverId,
+        pin: state.pin,
+      });
+      if (myRes.ok && myRes.body) {
+        state.onTruck = myRes.body.on_truck || [];
+        state.atHub = myRes.body.at_hub || [];
+      }
+    }
+    render();
+  }
+
+  for (const btn of document.querySelectorAll('#driverTabs .wb-tab')) {
+    btn.addEventListener('click', () => {
+      state.tab = btn.dataset.tab;
+      state.unloadMode = false;
+      render();
+    });
+  }
+
+  async function scanDriverCode(raw) {
+    const code = String(raw || '').trim().toUpperCase();
+    if (!code) return;
+    const res = await driverApi('scan', {
+      code,
+      driver_id: state.selectedDriverId,
+      pin: state.pin,
+    });
+    if (res.ok && res.body?.item) {
+      state.selectedIds.add(res.body.item.id);
+      render();
+    } else if (res.body?.error) {
+      showNotice(res.body.error, 'bad');
+    }
+  }
+
+  $('btnDrvScanGo').addEventListener('click', () => scanDriverCode($('drvCodeInput').value));
+
+  let drvScanner = null;
+  $('btnDrvCamera').addEventListener('click', async () => {
+    $('drvCamModal').hidden = false;
+    drvScanner = await startScan($('drvCamVideo'), (code) => {
+      if (drvScanner) drvScanner.stop();
+      $('drvCamModal').hidden = true;
+      scanDriverCode(code);
+    });
+  });
+  $('btnCloseDrvCam').addEventListener('click', () => {
+    if (drvScanner) drvScanner.stop();
+    $('drvCamModal').hidden = true;
+  });
+
+  window.__TT_DRIVER_STATE__ = state;
+  window.__TT_DRIVER_RENDER__ = render;
+
+  (async () => {
+    const saved = getSavedDriverAuth();
+    if (saved?.token) {
+      state.selectedDriverId = saved.driverId || 1;
+      state.token = saved.token;
+      state.rememberDevice = true;
+    }
+    await loadMyItems();
+  })();
+</script>
+</body>
+</html>
