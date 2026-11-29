@@ -614,6 +614,16 @@ a:focus-visible,
 .form-row {
   margin-bottom: var(--s-3);
 }
+/* Input + button rows: one grid so every button in the block gets the same width. */
+.input-actions {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--s-2);
+  align-items: stretch;
+}
+.input-actions .btn {
+  white-space: nowrap;
+}
 .text-input {
   width: 100%;
   min-height: var(--tap-min);

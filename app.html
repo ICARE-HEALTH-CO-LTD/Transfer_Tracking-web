@@ -659,7 +659,7 @@
 
       <section class="panel">
         <h3 style="font-size:16px; margin-bottom:8px;">จัดการคนขับและรหัส PIN 4 หลัก</h3>
-        <div style="display:flex; gap:8px; margin-bottom:10px;">
+        <div class="input-actions" style="margin-bottom:10px;">
           <input type="text" id="newDriverName" class="text-input" placeholder="ชื่อคนขับ / สายรถ เช่น เอก+">
           <button type="button" class="btn primary" id="btnAddDriver">ออกรหัส PIN</button>
         </div>
@@ -701,15 +701,11 @@
 
       <section class="panel">
         <h3 style="font-size:16px; margin-bottom:8px;">บทบาท (ADMIN / SORTER), วันหยุดรถ และยกเลิก QR</h3>
-        <div style="display:flex; gap:8px; margin-bottom:8px;">
+        <div class="input-actions">
           <input type="text" id="cfgRoleUser" class="text-input" placeholder="username พนักงาน">
           <button type="button" class="btn" id="btnGrantSorter">ตั้งเป็นคนคัดแยก</button>
-        </div>
-        <div style="display:flex; gap:8px; margin-bottom:8px;">
           <input type="date" id="cfgHolidayDate" class="text-input">
           <button type="button" class="btn" id="btnAddHoliday">เพิ่มวันหยุดรถ</button>
-        </div>
-        <div style="display:flex; gap:8px;">
           <input type="text" id="cfgVoidQrCode" class="text-input" placeholder="รหัส D0001234 ที่แปะเสีย">
           <button type="button" class="btn danger" id="btnVoidQr">ยกเลิกรหัส QR</button>
         </div>
