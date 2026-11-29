@@ -96,25 +96,14 @@
     roles: ['ADMIN', 'SORTER'],
     actingUnits: ['PM076'],
     items: [],
-    units: [
-      { code: 'IC008', name: 'สาขา IC008', kind: 'branch', pilot: true },
-      { code: 'PM076', name: 'สาขา PM076', kind: 'branch', pilot: true },
-      { code: 'PM059', name: 'สาขา PM059', kind: 'branch', pilot: true },
-      { code: 'BO-TO', name: 'แผนกรับ-ส่งซองเอกสารสาขา', kind: 'dept', pilot: true, env_prefix: 'BT', env_color: '#1E4E8C' },
-      { code: 'ST-BY', name: 'แผนกรับคืนสินค้า (คลังบางใหญ่)', kind: 'return', pilot: true },
-      { code: 'RETURN', name: 'รับคืนสินค้า (RETURN)', kind: 'return', pilot: false },
-      { code: 'END USER', name: 'คลังย่อย (END USER)', kind: 'subwarehouse', pilot: false },
-    ],
-    drivers: [
-      { id: 1, name: 'เท่ง+' },
-      { id: 2, name: 'น้อย' },
-      { id: 3, name: 'ศักดิ์+' },
-      { id: 4, name: 'อั้น+' },
-    ],
+    // Filled from the server on load; never show sample units or drivers.
+    units: [],
+    drivers: [],
     people: [],
     containers: [],
     selectedWaitingIds: new Set(),
-    selectedDriverId: 1,
+    selectedDriverId: null,
+    ct: { ctKind: 'ENV', ctOwner: '', ctBranch: '', no: '', open: null }, // container form
     driverListboxOpen: false,
     destUnitCode: 'BO-TO',
     destListboxOpen: false,
@@ -650,6 +639,19 @@
     `;
   }
 
+  const KIND_LABELS = [
+    ['branch', 'สาขา'],
+    ['dept', 'แผนก'],
+    ['return', 'รับคืนสินค้า (RETURN / ST-BY)'],
+    ['subwarehouse', 'คลังย่อย (END USER)'],
+  ];
+
+  // ENV: <dept prefix>-<branch>-<NN>; BOX: BOX-<owner>-<NN> (same shape as the box field on the docs tab).
+  function containerCode(kind, owner, branch, no) {
+    const nn = String(no).padStart(2, '0');
+    return kind === 'ENV' ? `${owner.env_prefix}-${branch}-${nn}` : `BOX-${owner.code}-${nn}`;
+  }
+
   function renderSettingsTab() {
     return `
       <div class="sec-bar">
@@ -692,10 +694,54 @@
           <label class="field-label" for="cfgEnvPrefix">อักษรซองเวียน 2-4 ตัว (ห้าม HA/SB/QB/SS หรือขึ้นต้น D)</label>
           <input type="text" id="cfgEnvPrefix" class="text-input" placeholder="เช่น BT">
         </div>
-        <div style="display:flex; gap:8px; flex-wrap:wrap;">
-          <button type="button" class="btn ink" id="btnSaveUnit">บันทึกหน่วยงานนำร่อง</button>
-          <button type="button" class="btn" id="btnSaveKindRule">ตั้งกฎยืนยันปลายทาง</button>
-          <button type="button" class="btn" id="btnSaveContainer">ลงทะเบียนซอง/กล่อง</button>
+        <button type="button" class="btn ink" id="btnSaveUnit">บันทึกหน่วยงานนำร่อง</button>
+      </section>
+
+      <section class="panel">
+        <h3 style="font-size:16px; margin-bottom:4px;">กฎยืนยันปลายทาง</h3>
+        <p style="font-size:13px; color:var(--c-ink-2); margin-bottom:8px;">
+          ติ๊ก = ปลายทางชนิดนี้ต้องกดรับของเอง (เกิน 1 วันทำการเตือน LINE) ไม่ติ๊ก = ขนส่งกดส่งแล้วถือว่าจบ
+        </p>
+        ${KIND_LABELS.map(([kind, label]) => {
+          const rule = (state.overviewData?.kind_rules || []).find((r) => r.kind === kind);
+          return `
+          <label style="display:flex; align-items:center; gap:10px; padding:8px 0; border-top:1px solid var(--c-rule-soft);">
+            <input type="checkbox" data-kind-rule="${kind}" ${rule?.require_dest_confirm ? 'checked' : ''} style="width:22px; height:22px;">
+            <span style="font-weight:700;">${label}</span>
+          </label>`;
+        }).join('')}
+      </section>
+
+      <section class="panel">
+        <h3 style="font-size:16px; margin-bottom:8px;">ลงทะเบียนซองเวียน / กล่องรวม</h3>
+        <div class="form-row">
+          <span class="field-label">ชนิด</span>
+          ${renderListbox('ctKind', [
+            { value: 'ENV', label: 'ซองเวียน (แผนกกับสาขา)' },
+            { value: 'BOX', label: 'กล่องรวมเอกสาร' },
+          ], state.ct.ctKind, state.ct.open === 'ctKind')}
+        </div>
+        <div class="form-row">
+          <span class="field-label">หน่วยงานเจ้าของ (ซองเวียนต้องเป็นแผนกที่มีอักษรซองเวียน)</span>
+          ${renderListbox('ctOwner', [
+            { value: '', label: 'เลือกหน่วยงาน' },
+            ...state.units.map((u) => ({
+              value: u.code,
+              label: `${u.code} ${u.name}${u.env_prefix ? ` (${u.env_prefix})` : ''}`,
+            })),
+          ], state.ct.ctOwner, state.ct.open === 'ctOwner')}
+        </div>
+        ${state.ct.ctKind === 'ENV' ? `
+        <div class="form-row">
+          <span class="field-label">สาขาคู่ซอง</span>
+          ${renderListbox('ctBranch', [
+            { value: '', label: 'เลือกสาขา' },
+            ...state.units.filter((u) => u.kind === 'branch').map((u) => ({ value: u.code, label: `${u.code} ${u.name}` })),
+          ], state.ct.ctBranch, state.ct.open === 'ctBranch')}
+        </div>` : ''}
+        <div class="input-actions">
+          <input type="number" id="ctNo" class="text-input" min="1" max="99" placeholder="เลขที่ซอง/กล่อง 1-99" value="${esc(state.ct.no)}">
+          <button type="button" class="btn ink" id="btnSaveContainer">ลงทะเบียน</button>
         </div>
       </section>
 
@@ -831,6 +877,7 @@
         const key = el.dataset.listboxToggle;
         if (key === 'driver') state.driverListboxOpen = !state.driverListboxOpen;
         if (key === 'destUnit') state.destListboxOpen = !state.destListboxOpen;
+        if (key.startsWith('ct')) state.ct.open = state.ct.open === key ? null : key;
         render();
       });
     }
@@ -847,6 +894,10 @@
           state.destUnitCode = val;
           state.destListboxOpen = false;
         }
+        if (key.startsWith('ct')) {
+          state.ct[key] = val;
+          state.ct.open = null;
+        }
         render();
       });
     }
@@ -857,6 +908,10 @@
         const ids = [...state.selectedWaitingIds];
         if (!ids.length) {
           showNotice('กรุณาติ๊กเลือกรายการที่จะส่งขึ้นรถอย่างน้อย 1 ใบ', 'warn');
+          return;
+        }
+        if (!state.selectedDriverId) {
+          showNotice('กรุณาเลือกคนขับที่มารับของ', 'warn');
           return;
         }
         if (!/^\d{4}$/.test(state.pinValue)) {
@@ -1095,8 +1150,8 @@
     for (const btn of document.querySelectorAll('[data-unlock-drv]')) {
       btn.addEventListener('click', async () => {
         const id = Number(btn.dataset.unlockDrv);
-        await dispatchMutation('drivers_unlock', { driver_id: id });
-        showNotice('ปลดล็อกรหัสคนขับเรียบร้อย', 'ok');
+        const r = await dispatchMutation('drivers_unlock', { driver_id: id });
+        if (r.ok) showNotice('ปลดล็อกรหัสคนขับเรียบร้อย', 'ok');
       });
     }
 
@@ -1114,37 +1169,58 @@
         const code = $('cfgUnitCode').value.trim().toUpperCase();
         const name = $('cfgUnitName').value.trim() || code;
         const envPrefix = $('cfgEnvPrefix').value.trim().toUpperCase() || null;
-        await dispatchMutation('units_save', {
+        const r = await dispatchMutation('units_save', {
           code,
           name,
           kind: envPrefix ? 'dept' : 'branch',
           pilot: true,
           env_prefix: envPrefix,
         });
-        showNotice(`บันทึกหน่วยงาน ${code} เรียบร้อย`, 'ok');
+        if (r.ok) showNotice(`บันทึกหน่วยงาน ${code} เรียบร้อย`, 'ok');
       });
     }
 
-    const btnSaveKindRule = $('btnSaveKindRule');
-    if (btnSaveKindRule) {
-      btnSaveKindRule.addEventListener('click', async () => {
-        await dispatchMutation('kind_rules_save', { kind: 'branch', require_dest_confirm: true });
-        showNotice('บันทึกกฎยืนยันปลายทางเรียบร้อย', 'ok');
+    for (const box of document.querySelectorAll('[data-kind-rule]')) {
+      box.addEventListener('change', async () => {
+        const kind = box.dataset.kindRule;
+        const label = KIND_LABELS.find(([k]) => k === kind)?.[1] || kind;
+        const r = await dispatchMutation('kind_rules_save', { kind, require_dest_confirm: box.checked });
+        if (r.ok) {
+          const rules = state.overviewData?.kind_rules;
+          const rule = rules?.find((x) => x.kind === kind);
+          if (rule) rule.require_dest_confirm = box.checked;
+          showNotice(`${label}: ${box.checked ? 'ปลายทางต้องกดรับเอง' : 'ขนส่งกดส่งแล้วถือว่าจบ'}`, 'ok');
+        } else if (!r.queued) {
+          box.checked = !box.checked; // server refused: show the real state again
+        }
       });
     }
+
+    const ctNo = $('ctNo');
+    if (ctNo) ctNo.addEventListener('input', () => (state.ct.no = ctNo.value));
 
     const btnSaveContainer = $('btnSaveContainer');
     if (btnSaveContainer) {
       btnSaveContainer.addEventListener('click', async () => {
-        const code = $('cfgUnitCode').value.trim().toUpperCase() || 'BT-PM076-04';
-        await dispatchMutation('containers_save', {
+        const kind = state.ct.ctKind;
+        const owner = state.units.find((u) => u.code === state.ct.ctOwner);
+        const branch = state.ct.ctBranch;
+        const no = Number($('ctNo').value);
+        if (!owner) return showNotice('กรุณาเลือกหน่วยงานเจ้าของ', 'warn');
+        if (kind === 'ENV' && !owner.env_prefix) {
+          return showNotice(`${owner.code} ยังไม่มีอักษรซองเวียน ตั้งในกล่อง "หน่วยงานนำร่อง" ก่อน`, 'warn');
+        }
+        if (kind === 'ENV' && !branch) return showNotice('ซองเวียนต้องเลือกสาขาคู่ซอง', 'warn');
+        if (!Number.isInteger(no) || no < 1 || no > 99) return showNotice('เลขที่ต้องเป็น 1-99', 'warn');
+        const code = containerCode(kind, owner, branch, no);
+        const r = await dispatchMutation('containers_save', {
           code,
-          kind: 'ENV',
-          owner_unit: 'BO-TO',
-          branch_unit: 'PM076',
+          kind,
+          owner_unit: owner.code,
+          branch_unit: kind === 'ENV' ? branch : null,
           active: true,
         });
-        showNotice(`ลงทะเบียนซอง ${code} เรียบร้อย`, 'ok');
+        if (r.ok) showNotice(`ลงทะเบียน ${code} เรียบร้อย พิมพ์ QR ได้ที่หน้าพิมพ์ QR`, 'ok');
       });
     }
 
@@ -1153,8 +1229,8 @@
       btnGrantSorter.addEventListener('click', async () => {
         const u = $('cfgRoleUser').value.trim().toLowerCase();
         if (!u) return;
-        await dispatchMutation('roles_save', { username: u, role: 'SORTER' });
-        showNotice(`เพิ่มสิทธิ์คนคัดแยกให้ ${u} เรียบร้อย`, 'ok');
+        const r = await dispatchMutation('roles_save', { username: u, role: 'SORTER' });
+        if (r.ok) showNotice(`เพิ่มสิทธิ์คนคัดแยกให้ ${u} เรียบร้อย`, 'ok');
       });
     }
 
@@ -1163,8 +1239,8 @@
       btnAddHoliday.addEventListener('click', async () => {
         const day = $('cfgHolidayDate').value;
         if (!day) return;
-        await dispatchMutation('holidays_save', { day, note: 'วันหยุดบริษัท' });
-        showNotice(`เพิ่มวันหยุด ${day} เรียบร้อย`, 'ok');
+        const r = await dispatchMutation('holidays_save', { day, note: 'วันหยุดบริษัท' });
+        if (r.ok) showNotice(`เพิ่มวันหยุด ${day} เรียบร้อย`, 'ok');
       });
     }
 
@@ -1173,8 +1249,8 @@
       btnVoidQr.addEventListener('click', async () => {
         const code = $('cfgVoidQrCode').value.trim().toUpperCase();
         if (!code) return;
-        await dispatchMutation('qr_void', { code });
-        showNotice(`ยกเลิกรหัส ${code} เรียบร้อย`, 'ok');
+        const r = await dispatchMutation('qr_void', { code });
+        if (r.ok) showNotice(`ยกเลิกรหัส ${code} เรียบร้อย`, 'ok');
       });
     }
   }
@@ -1201,13 +1277,18 @@
     if (res.ok && res.body) {
       state.items = res.body.items || state.items;
       itemsByScope[scope] = state.items;
-      if (res.body.units?.length) state.units = res.body.units;
-      if (res.body.drivers?.length) state.drivers = res.body.drivers;
+      if (Array.isArray(res.body.units)) state.units = res.body.units;
+      if (Array.isArray(res.body.drivers)) {
+        state.drivers = res.body.drivers;
+        if (!state.drivers.some((d) => d.id === state.selectedDriverId)) {
+          state.selectedDriverId = state.drivers[0]?.id ?? null;
+        }
+      }
       if (res.body.people) state.people = res.body.people;
       if (res.body.roles) state.roles = res.body.roles;
       // Load details or signed photo URL on demand via staffApi('item') / staffApi('photo_url')
     }
-    if (state.tab === 'overview') {
+    if (state.tab === 'overview' || state.tab === 'settings') {
       const ov = await staffApi('overview');
       if (seq !== loadSeq) return;
       if (ov.ok) state.overviewData = ov.body;
