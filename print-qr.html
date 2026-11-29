@@ -165,11 +165,8 @@
 
   const state = {
     mode: 'thermal', // 'thermal' | 'a4'
-    codes: [
-      'D0001234', 'D0001235', 'D0001236',
-      'D0001237', 'D0001238', 'D0001239',
-      'BT-PM076-01', 'BT-PM076-02', 'BT-PM076-03',
-    ],
+    // Start empty: D codes must come from qr_reserve, never from sample numbers.
+    codes: [],
   };
 
   const $ = (id) => document.getElementById(id);
@@ -190,6 +187,10 @@
     $('btnModeThermal').className = state.mode === 'thermal' ? 'btn ink' : 'btn';
     $('btnModeA4').className = state.mode === 'a4' ? 'btn ink' : 'btn';
 
+    if (!state.codes.length) {
+      container.innerHTML = `<p class="field-label" style="padding:16px;">กด "จองรหัสใหม่จากระบบ" หรือพิมพ์รหัสซองเวียน/กล่องรวม ก่อนสั่งพิมพ์</p>`;
+      return;
+    }
     if (state.mode === 'thermal') {
       const rows = [];
       for (let i = 0; i < state.codes.length; i += 3) {
@@ -249,10 +250,8 @@
       .split(/[\s,]+/)
       .map((s) => s.trim().toUpperCase())
       .filter(Boolean);
-    if (raw.length) {
-      state.codes = raw;
-      renderLabels();
-    }
+    state.codes = raw;
+    renderLabels();
   });
 
   $('btnReserveQr').addEventListener('click', async () => {
@@ -261,10 +260,15 @@
     if (res.ok && Array.isArray(res.body?.codes)) {
       state.codes = res.body.codes;
       renderLabels();
+    } else {
+      $('printCanvas').innerHTML = `<p class="field-label" style="padding:16px; color:var(--c-bad);">จองรหัสไม่สำเร็จ: ${
+        String(res.body?.error || 'กรุณาเปิดหน้านี้จากระบบติดตามขนส่งที่เข้าผ่าน Job Tracker').replace(/[<>&]/g, '')
+      }</p>`;
     }
   });
 
   $('btnPrintNow').addEventListener('click', () => {
+    if (!state.codes.length) return renderLabels();
     window.print();
   });
 

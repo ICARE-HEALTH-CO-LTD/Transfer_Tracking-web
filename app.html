@@ -451,7 +451,7 @@
         <h3 style="font-size:16px; margin-bottom:6px;">รวมซองเอกสารลงกล่องรวม (BOX)</h3>
         <div class="form-row">
           <label class="field-label" for="boxCodeInput">รหัสกล่องรวม (เช่น BOX-PM076-01)</label>
-          <input type="text" id="boxCodeInput" class="text-input" style="font-family:var(--font-mono); font-weight:700;" value="BOX-PM076-01">
+          <input type="text" id="boxCodeInput" class="text-input" style="font-family:var(--font-mono); font-weight:700;" placeholder="BOX-รหัสหน่วยงาน-เลข เช่น BOX-PM076-01">
         </div>
         <button type="button" class="btn" id="btnPackAllWaitingDocs" style="width:100%;">
           บรรจุซองที่รอรถทั้งหมด (${waitingDocs.length} ซอง) เข้ากล่องรวม
@@ -1056,6 +1056,10 @@
     if (btnPack) {
       btnPack.addEventListener('click', async () => {
         const boxCode = $('boxCodeInput').value.trim().toUpperCase();
+        if (!boxCode) {
+          showNotice('กรุณาใส่รหัสกล่องรวม (ลงทะเบียนไว้ในหน้าตั้งค่า)', 'warn');
+          return;
+        }
         const docIds = state.items
           .filter((it) => (it.kind === 'DOC' || it.kind === 'ENV') && it.status === 'WAITING')
           .map((it) => it.id);
@@ -1287,6 +1291,8 @@
       if (res.body.people) state.people = res.body.people;
       if (res.body.roles) state.roles = res.body.roles;
       // Load details or signed photo URL on demand via staffApi('item') / staffApi('photo_url')
+    } else if (res.status === 0) {
+      showNotice(res.body.error, 'bad');
     }
     if (state.tab === 'overview' || state.tab === 'settings') {
       const ov = await staffApi('overview');

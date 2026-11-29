@@ -75,13 +75,8 @@
 
   const state = {
     tab: 'truck',
-    drivers: [
-      { id: 1, name: 'เท่ง+' },
-      { id: 2, name: 'น้อย' },
-      { id: 3, name: 'ศักดิ์+' },
-      { id: 4, name: 'อั้น+' },
-    ],
-    selectedDriverId: 1,
+    drivers: [], // filled from drivers_list; never show sample drivers
+    selectedDriverId: null,
     driverListboxOpen: false,
     pin: '',
     rememberDevice: false,
@@ -119,10 +114,15 @@
 
   function currentDriverName() {
     const d = state.drivers.find((x) => Number(x.id) === Number(state.selectedDriverId));
-    return d ? d.name : 'เลือกคนขับ';
+    if (d) return d.name;
+    return state.drivers.length ? 'เลือกคนขับ' : 'ยังไม่มีคนขับในระบบ (ให้แอดมินเพิ่ม)';
   }
 
   async function runDriverMutation(action, payload) {
+    if (!state.token && !state.selectedDriverId) {
+      showNotice('กรุณาเลือกชื่อคนขับก่อน', 'warn');
+      return { ok: false };
+    }
     const authFields = state.token
       ? {}
       : { driver_id: state.selectedDriverId, pin: state.pin };
@@ -725,8 +725,12 @@
 
   async function loadMyItems() {
     const drvRes = await driverApi('drivers_list');
-    if (drvRes.ok && drvRes.body?.drivers?.length) {
+    if (drvRes.status === 0) showNotice(drvRes.body.error, 'bad');
+    if (drvRes.ok && Array.isArray(drvRes.body?.drivers)) {
       state.drivers = drvRes.body.drivers;
+      if (!state.token && !state.drivers.some((d) => Number(d.id) === Number(state.selectedDriverId))) {
+        state.selectedDriverId = null;
+      }
     }
     if (state.token || /^\d{4}$/.test(state.pin)) {
       const myRes = await driverApi('my_items', {
@@ -787,7 +791,7 @@
   (async () => {
     const saved = getSavedDriverAuth();
     if (saved?.token) {
-      state.selectedDriverId = saved.driverId || 1;
+      state.selectedDriverId = saved.driverId || null;
       state.token = saved.token;
       state.rememberDevice = true;
     }
