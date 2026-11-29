@@ -15,8 +15,8 @@
         <h1 class="wb-title" id="hdrTitle">ใบกำกับติดตามขนส่ง</h1>
       </div>
       <div class="wb-unit-box">
-        <span class="wb-unit-code" id="hdrUnit">PM076</span>
-        <span class="wb-unit-sub" id="hdrUser">พนักงานสาขา</span>
+        <span class="wb-unit-code" id="hdrUnit">-</span>
+        <span class="wb-unit-sub" id="hdrUser"></span>
       </div>
     </div>
   </header>
@@ -92,9 +92,9 @@
 
   const state = {
     tab: 'waiting',
-    staff: { u: 'somchai', n: 'สมชาย', unit: 'PM076', un: 'สาขา PM076', role: 'ADMIN' },
-    roles: ['ADMIN', 'SORTER'],
-    actingUnits: ['PM076'],
+    // Filled from the Job Tracker signed link; empty until then (no sample identity).
+    staff: { u: '', n: '', unit: '', un: '', role: '' },
+    roles: [],
     items: [],
     // Filled from the server on load; never show sample units or drivers.
     units: [],
@@ -760,8 +760,8 @@
   }
 
   export function render() {
-    $('hdrUnit').textContent = state.staff.unit || 'PM076';
-    $('hdrUser').textContent = `${state.staff.n} · ${state.staff.un || state.staff.unit}`;
+    $('hdrUnit').textContent = state.staff.unit || '-';
+    $('hdrUser').textContent = state.staff.u ? `${state.staff.n} · ${state.staff.un || state.staff.unit}` : '';
 
     const waitingCount = state.items.filter((it) => it.status === 'WAITING').length;
     const incomingCount = state.items.filter((it) =>
@@ -1360,6 +1360,11 @@
         state.staff = saved.staff;
         state.roles = saved.roles || state.roles;
       }
+    }
+    if (!state.staff.u) {
+      render();
+      showNotice('ลิงก์หมดอายุหรือยังไม่ได้เข้าผ่าน Job Tracker กรุณาเปิดเมนู "ติดตามขนส่ง" ใน Job Tracker อีกครั้ง', 'bad');
+      return;
     }
     await loadItems();
   })();
