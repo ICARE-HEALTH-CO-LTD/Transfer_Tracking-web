@@ -439,14 +439,19 @@
   }
 
   function renderDeliverTab() {
-    const selList = state.onTruck.filter((it) => state.selectedIds.has(it.id));
-    const targets = selList.length ? selList : state.onTruck;
+    // Only ticked items: no "whole truck" default.
+    const targets = state.onTruck.filter((it) => state.selectedIds.has(it.id));
     return `
       <div class="sec-bar">
         <h2>วางส่งแล้ว ไม่มีผู้รับปลายทาง</h2>
         <span class="sec-meta">${targets.length} รายการ</span>
       </div>
       <section class="panel">
+        ${
+          targets.length
+            ? `<p class="field-label" style="margin-bottom:8px;">${targets.map((it) => esc(it.code)).join(' · ')}</p>`
+            : '<p class="field-label" style="margin-bottom:8px;">ติ๊กเลือกรายการที่วางส่งแล้วในแท็บ "ของบนรถ" ก่อน</p>'
+        }
         <div class="form-row">
           <label class="field-label" for="podPhotoInput">ถ่ายรูปจุดวางของ (ไม่บังคับ · เก็บในระบบ 90 วัน)</label>
           <input type="file" id="podPhotoInput" accept="image/*" capture="environment" class="text-input" style="padding-top:8px;">
@@ -471,7 +476,7 @@
               </div>`
             : ''
         }
-        <button type="button" class="btn primary" id="btnSubmitPod" style="width:100%;">
+        <button type="button" class="btn primary" id="btnSubmitPod" style="width:100%;" ${targets.length ? '' : 'disabled'}>
           ยืนยันวางส่งแล้ว (${targets.length} รายการ)
         </button>
       </section>
@@ -654,11 +659,10 @@
     const btnSubmitPod = $('btnSubmitPod');
     if (btnSubmitPod) {
       btnSubmitPod.addEventListener('click', async () => {
-        const ids = state.selectedIds.size
-          ? [...state.selectedIds]
-          : state.onTruck.map((it) => it.id);
+        // Never default to the whole truck: one tap would close every non-branch item.
+        const ids = [...state.selectedIds];
         if (!ids.length) {
-          showNotice('ไม่มีรายการที่จะกดวางส่ง', 'warn');
+          showNotice('กรุณาติ๊กเลือกรายการที่วางส่งแล้ว', 'warn');
           return;
         }
         const note = $('podNoteInput')?.value?.trim() || '';

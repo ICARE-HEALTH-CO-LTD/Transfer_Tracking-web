@@ -1292,8 +1292,8 @@
       if (res.body.people) state.people = res.body.people;
       if (res.body.roles) state.roles = res.body.roles;
       // Load details or signed photo URL on demand via staffApi('item') / staffApi('photo_url')
-    } else if (res.status === 0) {
-      showNotice(res.body.error, 'bad');
+    } else if (res.status === 0 || res.status === 401) {
+      showNotice(res.body?.error || 'ทำรายการไม่สำเร็จ', 'bad');
     }
     if (state.tab === 'overview') {
       const ov = await staffApi('overview');
