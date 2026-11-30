@@ -99,6 +99,8 @@
     // Filled from the server on load; never show sample units or drivers.
     units: [],
     drivers: [],
+    rcvPin: '',
+    packIds: new Set(),
     people: [],
     containers: [],
     selectedWaitingIds: new Set(),
@@ -311,7 +313,7 @@
                                 : 'ไม่ระบุสายส่ง'
                           }</span>
                           <span>${esc(it.remark || it.description || '')}</span>
-                          <button type="button" class="btn danger" style="min-height:32px; padding:0 8px; font-size:12px;" data-cancel-item="${
+                          <button type="button" class="btn danger" style="min-height:44px; padding:0 10px; font-size:13px;" data-cancel-item="${
                             it.id
                           }">ยกเลิกใบ</button>
                         </div>
@@ -352,11 +354,20 @@
         it.status === 'SHORT' ||
         it.status === 'AT_SORTING',
     );
+    const fromTruck = incoming.some((it) => it.status === 'ON_TRUCK');
     return `
       <div class="sec-bar">
         <h2>กำลังมา / ถึงแล้ว รอยืนยัน</h2>
         <span class="sec-meta">${incoming.length} รายการ</span>
       </div>
+      ${
+        fromTruck
+          ? `<div class="panel" style="margin:10px 12px 0;">
+              <label class="field-label" for="rcvPinInput">รหัสขนส่ง 4 หลัก (ให้คนขับที่มาส่งกดเอง)</label>
+              <input type="password" inputmode="numeric" maxlength="4" id="rcvPinInput" class="pin-input" autocomplete="off" value="${esc(state.rcvPin)}" placeholder="••••">
+            </div>`
+          : ''
+      }
       <div class="ticket-list">
         ${
           incoming.length === 0
@@ -418,12 +429,17 @@
       label: `${u.code} · ${u.name}`,
     }));
     const waitingDocs = state.items.filter(
-      (it) => (it.kind === 'DOC' || it.kind === 'ENV') && it.status === 'WAITING',
+      (it) => (it.kind === 'DOC' || it.kind === 'ENV') && it.status === 'WAITING' && it.parent_box_id == null,
     );
+    // Recipients come from the Job Tracker people list of the chosen destination (spec 9).
+    const destRow = state.units.find((u) => u.code === state.destUnitCode);
+    const destJt = destRow ? [destRow.code, ...(destRow.jt_units || [])].map((x) => String(x).toUpperCase()) : [];
+    const people = state.people.filter((p) => !destJt.length || destJt.includes(String(p.jt_unit || '').toUpperCase()));
+    const packCount = waitingDocs.filter((it) => state.packIds.has(it.id)).length;
     return `
       <div class="sec-bar">
         <h2>ส่งซองเอกสาร / ซองเวียน / กล่องรวม</h2>
-        <a href="print-qr.html" class="btn" style="min-height:36px;">พิมพ์สติกเกอร์ QR</a>
+        <a href="print-qr.html" class="btn" style="min-height:44px;">พิมพ์สติกเกอร์ QR</a>
       </div>
       <section class="panel">
         <div class="form-row">
@@ -435,8 +451,11 @@
           ${renderListbox('destUnit', unitOpts, state.destUnitCode, state.destListboxOpen)}
         </div>
         <div class="form-row">
-          <label class="field-label" for="docRecipientInput">ชื่อผู้รับ (ถ้ามี)</label>
-          <input type="text" id="docRecipientInput" class="text-input" placeholder="เช่น คุณสุดา แผนกบัญชี">
+          <label class="field-label" for="docRecipientInput">ชื่อผู้รับ (ถ้ามี · พิมพ์แล้วเลือกจากรายชื่อ)</label>
+          <input type="text" id="docRecipientInput" class="text-input" list="peopleList" autocomplete="off" placeholder="พิมพ์ชื่อผู้รับ">
+          <datalist id="peopleList">
+            ${people.map((p) => `<option value="${esc(p.name)} (${esc(p.username)})"></option>`).join('')}
+          </datalist>
         </div>
         <div class="form-row">
           <label class="field-label" for="docDescInput">คำอธิบายเอกสารสั้นๆ</label>
@@ -454,8 +473,23 @@
           <label class="field-label" for="boxCodeInput">รหัสกล่องรวม (เช่น BOX-PM076-01)</label>
           <input type="text" id="boxCodeInput" class="text-input" style="font-family:var(--font-mono); font-weight:700;" placeholder="BOX-รหัสหน่วยงาน-เลข เช่น BOX-PM076-01">
         </div>
-        <button type="button" class="btn" id="btnPackAllWaitingDocs" style="width:100%;">
-          บรรจุซองที่รอรถทั้งหมด (${waitingDocs.length} ซอง) เข้ากล่องรวม
+        ${
+          waitingDocs.length
+            ? `<fieldset class="form-row" style="border:0; padding:0; margin:0 0 8px;">
+                <legend class="field-label">เลือกซองที่ใส่ลงกล่องนี้ (สแกนซองในแท็บนี้เพื่อติ๊กได้)</legend>
+                ${waitingDocs
+                  .map(
+                    (it) => `<label style="display:flex; align-items:center; gap:10px; min-height:44px; font-family:var(--font-mono); font-weight:700;">
+                      <input type="checkbox" data-pack-id="${it.id}" ${state.packIds.has(it.id) ? 'checked' : ''} style="width:24px; height:24px;">
+                      ${esc(it.code)} → ${esc(it.to_unit)}
+                    </label>`,
+                  )
+                  .join('')}
+              </fieldset>`
+            : '<p class="field-label">ไม่มีซองที่รอรถ</p>'
+        }
+        <button type="button" class="btn" id="btnPackAllWaitingDocs" style="width:100%;" ${packCount ? '' : 'disabled'}>
+          บรรจุ ${packCount} ซองเข้ากล่องรวม
         </button>
       </section>
     `;
@@ -560,7 +594,7 @@
                 </div>
                 <div class="ticket-foot">
                   <span>จาก: ${esc(it.from_unit)} → ผู้รับ: ${esc(it.to_unit)}</span>
-                  <button type="button" class="btn ink" style="min-height:36px;" data-sort-code="${esc(
+                  <button type="button" class="btn ink" style="min-height:44px;" data-sort-code="${esc(
                     it.code,
                   )}">สแกนคัดแยกซองนี้</button>
                 </div>
@@ -582,7 +616,7 @@
     return `
       <div class="sec-bar">
         <h2>ภาพรวมแอดมิน (รายการต้องติดตาม)</h2>
-        <button type="button" class="btn" id="btnReloadOverview" style="min-height:36px;">รีเฟรช</button>
+        <button type="button" class="btn" id="btnReloadOverview" style="min-height:44px;">รีเฟรช</button>
       </div>
       <div class="ticket-list">
         <section class="panel">
@@ -657,7 +691,7 @@
     return `
       <div class="sec-bar">
         <h2>ตั้งค่าระบบ (แอดมิน)</h2>
-        <a href="print-qr.html" class="btn ink" style="min-height:36px;">หน้าพิมพ์ QR</a>
+        <a href="print-qr.html" class="btn ink" style="min-height:44px;">หน้าพิมพ์ QR</a>
       </div>
 
       <section class="panel">
@@ -672,9 +706,9 @@
           <div style="display:flex; justify-content:space-between; align-items:center; padding:6px 0; border-top:1px solid var(--c-rule-soft);">
             <span style="font-weight:700;">${esc(d.name)} (#${d.id})</span>
             <div style="display:flex; gap:6px;">
-              <button type="button" class="btn" style="min-height:36px;" data-reset-pin="${d.id}">รีเซ็ต PIN</button>
-              <button type="button" class="btn" style="min-height:36px;" data-unlock-drv="${d.id}">ปลดล็อก</button>
-              <button type="button" class="btn danger" style="min-height:36px;" data-deact-drv="${d.id}">ระงับ</button>
+              <button type="button" class="btn" style="min-height:44px;" data-reset-pin="${d.id}">รีเซ็ต PIN</button>
+              <button type="button" class="btn" style="min-height:44px;" data-unlock-drv="${d.id}">ปลดล็อก</button>
+              <button type="button" class="btn danger" style="min-height:44px;" data-deact-drv="${d.id}">ระงับ</button>
             </div>
           </div>`,
           )
@@ -706,8 +740,8 @@
         ${KIND_LABELS.map(([kind, label]) => {
           const rule = (state.settingsData?.kind_rules || []).find((r) => r.kind === kind);
           return `
-          <label style="display:flex; align-items:center; gap:10px; padding:8px 0; border-top:1px solid var(--c-rule-soft);">
-            <input type="checkbox" data-kind-rule="${kind}" ${rule?.require_dest_confirm ? 'checked' : ''} style="width:22px; height:22px;">
+          <label style="display:flex; align-items:center; gap:10px; min-height:44px; padding:8px 0; border-top:1px solid var(--c-rule-soft);">
+            <input type="checkbox" data-kind-rule="${kind}" ${rule?.require_dest_confirm ? 'checked' : ''} style="width:24px; height:24px;">
             <span style="font-weight:700;">${label}</span>
           </label>`;
         }).join('')}
@@ -816,6 +850,12 @@
 
     // Check local items first
     const local = state.items.find((it) => it.code === code);
+    if (state.tab === 'docs' && local && local.status === 'WAITING' && (local.kind === 'DOC' || local.kind === 'ENV')) {
+      state.packIds.add(local.id);
+      showNotice(`ติ๊ก ${code} เพื่อใส่กล่องรวมแล้ว`, 'ok');
+      render();
+      return;
+    }
     if (local && local.status === 'WAITING') {
       state.selectedWaitingIds.add(local.id);
       state.tab = 'waiting';
@@ -856,6 +896,26 @@
   }
 
   function bindEvents() {
+    const rcvPinInp = $('rcvPinInput');
+    if (rcvPinInp) {
+      rcvPinInp.addEventListener('input', (e) => {
+        state.rcvPin = e.target.value.replace(/\D/g, '').slice(0, 4);
+        e.target.value = state.rcvPin;
+      });
+    }
+
+    // Boxes taken straight off a truck need the driver's PIN (spec step 3).
+    const rcvPinFor = (id) => {
+      const it = state.items.find((x) => x.id === id);
+      if (!it || it.status !== 'ON_TRUCK') return {};
+      if (!/^\d{4}$/.test(state.rcvPin)) {
+        showNotice('ให้คนขับที่มาส่งใส่รหัสขนส่ง 4 หลักก่อนกดรับ', 'warn');
+        $('rcvPinInput')?.focus();
+        return null;
+      }
+      return { pin: state.rcvPin, driver_id: it.holder_driver_id };
+    };
+
     const pinInp = $('shipPinInput');
     if (pinInp) {
       pinInp.addEventListener('input', (e) => {
@@ -950,16 +1010,20 @@
       btn.addEventListener('click', async () => {
         const id = Number(btn.dataset.rcvFull);
         const rem = Number(btn.dataset.rem);
-        const r = await dispatchMutation('receive', { item_id: id, qty: rem });
+        const pinPart = rcvPinFor(id);
+        if (!pinPart) return;
+        const r = await dispatchMutation('receive', { item_id: id, qty: rem, ...pinPart });
         if (r.ok && r.body?.require_confirm_wrong_place) {
           if (window.confirm('ใบโอนนี้ไม่ใช่ปลายทางของสาขาคุณ ยืนยันรับผิดสาขาหรือไม่?')) {
             await dispatchMutation('receive', {
               item_id: id,
               qty: rem,
               confirm_wrong_place: true,
+              ...pinPart,
             });
           }
         }
+        if (r.ok) state.rcvPin = '';
         await loadItems();
       });
     }
@@ -968,10 +1032,13 @@
       btn.addEventListener('click', async () => {
         const id = Number(btn.dataset.rcvShort);
         const rem = Number(btn.dataset.rem);
+        const pinPart = rcvPinFor(id);
+        if (!pinPart) return;
         const raw = window.prompt(`ระบุจำนวนลังที่ได้รับจริง (จากที่เหลือ ${rem} ลัง):`, '1');
         if (raw === null) return;
         const qty = Math.max(0, parseInt(raw, 10) || 0);
-        await dispatchMutation('receive', { item_id: id, qty });
+        const r = await dispatchMutation('receive', { item_id: id, qty, ...pinPart });
+        if (r.ok) state.rcvPin = '';
         await loadItems();
       });
     }
@@ -1023,12 +1090,14 @@
     if (btnCreateDoc) {
       btnCreateDoc.addEventListener('click', async () => {
         const code = $('docCodeInput').value.trim().toUpperCase();
-        const recipientName = $('docRecipientInput').value.trim();
+        const recipientText = $('docRecipientInput').value.trim();
+        const person = state.people.find((p) => `${p.name} (${p.username})` === recipientText);
         const description = $('docDescInput').value.trim();
         const r = await dispatchMutation('doc_create', {
           code,
           to_unit: state.destUnitCode,
-          recipient_name: recipientName,
+          recipient_user: person ? person.username : '',
+          recipient_name: person ? person.name : recipientText,
           description,
         });
         if (r.ok) {
@@ -1053,6 +1122,15 @@
       });
     }
 
+    for (const cb of document.querySelectorAll('[data-pack-id]')) {
+      cb.addEventListener('change', () => {
+        const id = Number(cb.dataset.packId);
+        if (cb.checked) state.packIds.add(id);
+        else state.packIds.delete(id);
+        render();
+      });
+    }
+
     const btnPack = $('btnPackAllWaitingDocs');
     if (btnPack) {
       btnPack.addEventListener('click', async () => {
@@ -1062,14 +1140,15 @@
           return;
         }
         const docIds = state.items
-          .filter((it) => (it.kind === 'DOC' || it.kind === 'ENV') && it.status === 'WAITING')
+          .filter((it) => state.packIds.has(it.id) && it.status === 'WAITING')
           .map((it) => it.id);
         if (!docIds.length) {
-          showNotice('ไม่มีซองเอกสารที่รอรถให้บรรจุลงกล่อง', 'warn');
+          showNotice('ติ๊กเลือกซองที่จะใส่ลงกล่องก่อน', 'warn');
           return;
         }
         const r = await dispatchMutation('box_pack', { box_code: boxCode, item_ids: docIds });
         if (r.ok) {
+          state.packIds.clear();
           showNotice(`บรรจุ ${docIds.length} ซองลงกล่อง ${boxCode} เรียบร้อย`, 'ok');
           state.tab = 'waiting';
           await loadItems();

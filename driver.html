@@ -86,6 +86,7 @@
     selectedIds: new Set(),
     unloadMode: false,
     unloadSelectedIds: new Set(),
+    handoverQty: {},
     photoBase64: '',
   };
 
@@ -402,8 +403,21 @@
                       <div class="ticket-body">
                         <div class="ticket-top">
                           <span class="to-no">${esc(it.code)}</span>
-                          <span class="qty-stamp">${it.box_qty} ลัง</span>
+                          <span class="qty-stamp ${state.handoverQty[it.id] !== undefined ? 'short' : ''}">${
+                            state.handoverQty[it.id] !== undefined
+                              ? `รับ ${state.handoverQty[it.id]}/${it.box_qty} ลัง (ขาด)`
+                              : `${it.box_qty} ลัง`
+                          }</span>
                         </div>
+                        ${
+                          sel && it.box_qty > 0
+                            ? `<div class="ticket-actions">
+                                <button type="button" class="btn" data-ho-short="${it.id}" data-max="${it.box_qty}">${
+                                  state.handoverQty[it.id] !== undefined ? 'แก้จำนวน / กลับเป็นครบ' : 'ได้ไม่ครบ (ขาด)'
+                                }</button>
+                              </div>`
+                            : ''
+                        }
                         <div class="route-track">
                           <span class="rt-node">${esc(it.from_unit)}</span>
                           <span class="rt-line done"></span>
@@ -457,7 +471,11 @@
           <input type="file" id="podPhotoInput" accept="image/*" capture="environment" class="text-input" style="padding-top:8px;">
         </div>
         <div class="form-row">
-          <label class="field-label" for="podNoteInput">หมายเหตุจุดที่วางของ / เวลาที่วางจริง</label>
+          <label class="field-label" for="podTimeInput">เวลาที่วางของจริง (เว้นว่าง = ตอนนี้)</label>
+          <input type="datetime-local" id="podTimeInput" class="text-input">
+        </div>
+        <div class="form-row">
+          <label class="field-label" for="podNoteInput">หมายเหตุจุดที่วางของ</label>
           <input type="text" id="podNoteInput" class="text-input" placeholder="เช่น วางไว้ที่ตะกร้าหน้าห้องบัญชี">
         </div>
         ${
@@ -500,8 +518,8 @@
             state.pin,
           )}" placeholder="••••">
         </div>
-        <div class="form-row" style="display:flex; align-items:center; gap:8px;">
-          <input type="checkbox" id="chkRememberPhone" style="width:22px; height:22px;" ${
+        <div class="form-row" style="display:flex; align-items:center; gap:8px; min-height:44px;">
+          <input type="checkbox" id="chkRememberPhone" style="width:24px; height:24px;" ${
             state.rememberDevice ? 'checked' : ''
           }>
           <label for="chkRememberPhone" style="font-weight:700;">เครื่องของฉัน (จำชื่อและรหัสไว้ 30 วัน · ห้ามติ๊กบนเครื่องกลางคลัง)</label>
@@ -633,13 +651,29 @@
           showNotice('กรุณาเลือกรายการที่จะรับต่อ', 'warn');
           return;
         }
-        const r = await runDriverMutation('handover', { item_ids: ids });
+        const qtys = {};
+        for (const id of ids) if (state.handoverQty[id] !== undefined) qtys[id] = state.handoverQty[id];
+        const r = await runDriverMutation('handover', { item_ids: ids, qtys });
         if (r.ok) {
           state.selectedIds.clear();
+          state.handoverQty = {};
           state.tab = 'truck';
           showNotice('รับต่อของขึ้นรถสายออกเรียบร้อย', 'ok');
           await loadMyItems();
         }
+      });
+    }
+
+    for (const btn of document.querySelectorAll('[data-ho-short]')) {
+      btn.addEventListener('click', () => {
+        const id = Number(btn.dataset.hoShort);
+        const max = Number(btn.dataset.max);
+        const raw = window.prompt(`ได้รับจริงกี่ลัง (จาก ${max} ลัง) เว้นว่างถ้าครบ:`, '');
+        if (raw === null) return;
+        const n = parseInt(raw, 10);
+        if (!raw.trim() || !Number.isInteger(n) || n >= max) delete state.handoverQty[id];
+        else state.handoverQty[id] = Math.max(0, n);
+        render();
       });
     }
 
@@ -666,11 +700,18 @@
           return;
         }
         const note = $('podNoteInput')?.value?.trim() || '';
+        // Kiosk entries can be made after the drop-off: send the time the driver says it happened.
+        const timeVal = $('podTimeInput')?.value || '';
+        const placedAt = timeVal ? new Date(timeVal) : new Date();
+        if (Number.isNaN(placedAt.getTime()) || placedAt.getTime() > Date.now() + 5 * 60_000) {
+          showNotice('เวลาที่วางของต้องไม่เป็นเวลาในอนาคต', 'warn');
+          return;
+        }
         const r = await runDriverMutation('deliver', {
           item_ids: ids,
           note,
           photo_base64: state.photoBase64 || undefined,
-          client_at: new Date().toISOString(),
+          client_at: placedAt.toISOString(),
         });
         if (r.ok) {
           state.selectedIds.clear();
